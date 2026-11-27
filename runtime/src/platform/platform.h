@@ -1,0 +1,38 @@
+#pragma once
+// The only OS-specific surface of the runtime core. Implemented in platform/win32 and platform/posix.
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace m72::platform {
+
+// Reserve `size` bytes of address space with no access (not backed by memory yet).
+void* reserve(std::size_t size);
+// Make [p, p+size) readable+writable (backs it with zeroed memory on first touch).
+bool commit(void* p, std::size_t size);
+// Return [p, p+size) to the OS (stays reserved).
+bool decommit(void* p, std::size_t size);
+std::size_t page_size();
+// Directory containing the running executable (UTF-8).
+std::string executable_dir();
+// The command-line arguments as UTF-8 (Windows passes argv in the ANSI code page).
+std::vector<std::string> utf8_args(int argc, char** argv);
+// Sleep with sub-millisecond precision (frame pacing, the game's own sleeps).
+void sleep_ns(std::int64_t ns);
+// Monotonic clock in nanoseconds.
+std::int64_t now_ns();
+// Name the calling host thread (debuggers/profilers only).
+void set_thread_name(const char* name);
+
+// UTF-8 path helpers (Windows needs wide-char APIs for non-ASCII paths).
+std::FILE* fopen_utf8(const std::string& path, const char* mode);
+struct StatInfo {
+    bool exists = false, is_dir = false;
+    std::uint64_t size = 0;
+    std::int64_t mtime = 0;      // seconds since the Unix epoch
+};
+StatInfo stat_utf8(const std::string& path);
+
+}  // namespace m72::platform

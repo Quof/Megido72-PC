@@ -1,0 +1,426 @@
+// Host implementations of the Java methods/fields the game reaches through JNI.
+// Values mirror what the explorer validated (explorer/hle_android.py).
+#include "hle/java_android.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+
+#include "core/log.h"
+#include "hle/android_ndk.h"
+#include "hle/apk.h"
+#include "hle/jni.h"
+#include "media/movie.h"
+#include "ui/edit_box.h"
+
+namespace m72::java {
+
+using jni::make_object;
+using jni::make_string;
+using jni::Object;
+using jni::Ref;
+using jni::register_java;
+using jni::Value;
+
+namespace {
+AppInfo g_app;
+const char* kAct = "local/mediav/MyNativeActivity";
+const char* kStorage = "local/mediav/Storage";
+const char* kCtx = "android/content/Context";
+const char* kPm = "android/content/pm/PackageManager";
+
+std::string ext_files() { return "/storage/emulated/0/Android/data/" + g_app.package + "/files"; }
+std::string int_files() { return "/data/user/0/" + g_app.package + "/files"; }
+
+Value S(const std::string& s) { return Value::O(make_string(s)); }
+std::string arg_str(const std::vector<Value>& a, std::size_t i) {
+    return i < a.size() && a[i].obj ? a[i].obj->str : std::string();
+}
+
+Ref file_obj(const std::string& path) {
+    auto f = make_object("java/io/File");
+    f->str = path;
+    return f;
+}
+
+Ref app_info_obj() {
+    static Ref ai;
+    if (!ai) {
+        ai = make_object("android/content/pm/ApplicationInfo");
+        ai->fields["sourceDir"] = S(g_app.apk_guest_path);
+        ai->fields["publicSourceDir"] = S(g_app.apk_guest_path);
+        ai->fields["packageName"] = S(g_app.package);
+        ai->fields["nativeLibraryDir"] = S("/data/app/" + g_app.package + "/lib/arm64");
+        ai->fields["dataDir"] = S("/data/user/0/" + g_app.package);
+        ai->fields["flags"] = Value::I(0);
+    }
+    return ai;
+}
+
+const std::vector<std::uint8_t>& signing_cert() {
+    static std::vector<std::uint8_t> der;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        der = apk::signing_certificate(g_app.base_apk_host);
+        LOG_I("signing certificate: %zu bytes (from the user's APK)", der.size());
+    });
+    return der;
+}
+
+// ---- Text2Bitmap2 (stb_truetype port of the Java Paint/Canvas logic) --------------------------
+struct Font {
+    std::vector<std::uint8_t> data;
+    stbtt_fontinfo info{};
+    int ascent = 0, descent = 0, line_gap = 0;
+    bool ok = false;
+};
+std::mutex g_font_mu;
+std::unordered_map<std::string, std::unique_ptr<Font>> g_fonts;
+
+Font* font(const std::string& asset) {
+    std::lock_guard lk(g_font_mu);
+    auto& f = g_fonts[asset];
+    if (!f) {
+        f = std::make_unique<Font>();
+        f->data = apk::assets().read(asset.empty() ? "FOT-SkipStd-B.otf" : asset);
+        if (f->data.empty()) f->data = apk::assets().read("FOT-SkipStd-B.otf");
+        f->ok = !f->data.empty() && stbtt_InitFont(&f->info, f->data.data(), stbtt_GetFontOffsetForIndex(f->data.data(), 0));
+        if (f->ok) stbtt_GetFontVMetrics(&f->info, &f->ascent, &f->descent, &f->line_gap);
+        LOG_I("font %s: %s", asset.c_str(), f->ok ? "loaded" : "FAILED");
+    }
+    return f->ok ? f.get() : nullptr;
+}
+
+std::vector<std::uint32_t> utf8_codepoints(const std::string& s) {
+    std::vector<std::uint32_t> out;
+    for (std::size_t i = 0; i < s.size();) {
+        const auto b = static_cast<std::uint8_t>(s[i]);
+        std::uint32_t cp;
+        int n;
+        if (b < 0x80) { cp = b; n = 1; }
+        else if ((b & 0xE0) == 0xC0) { cp = b & 0x1F; n = 2; }
+        else if ((b & 0xF0) == 0xE0) { cp = b & 0x0F; n = 3; }
+        else { cp = b & 0x07; n = 4; }
+        for (int k = 1; k < n && i + static_cast<std::size_t>(k) < s.size(); ++k)
+            cp = (cp << 6) | (static_cast<std::uint8_t>(s[i + static_cast<std::size_t>(k)]) & 0x3F);
+        out.push_back(cp);
+        i += static_cast<std::size_t>(n);
+    }
+    return out;
+}
+
+// Java: iterate textSize until (int)(|ascent|+|descent|+0.5) == px.
+struct Metrics { float scale, ascent, descent; int height; };
+Metrics metrics_for(Font* f, int px) {
+    float size = static_cast<float>(px);
+    Metrics m{};
+    for (int it = 0; it < 16; ++it) {
+        m.scale = stbtt_ScaleForMappingEmToPixels(&f->info, size);
+        m.ascent = static_cast<float>(f->ascent) * m.scale;
+        m.descent = static_cast<float>(-f->descent) * m.scale;
+        m.height = static_cast<int>(std::fabs(m.ascent) + std::fabs(m.descent) + 0.5f);
+        if (m.height == px || m.height == 0) break;
+        size *= static_cast<float>(px) / static_cast<float>(m.height);
+    }
+    return m;
+}
+
+float measure(Font* f, const Metrics& m, const std::vector<std::uint32_t>& cps) {
+    float x = 0;
+    for (std::size_t i = 0; i < cps.size(); ++i) {
+        int adv, lsb;
+        stbtt_GetCodepointHMetrics(&f->info, static_cast<int>(cps[i]), &adv, &lsb);
+        x += static_cast<float>(adv) * m.scale;
+        if (i + 1 < cps.size())
+            x += static_cast<float>(stbtt_GetCodepointKernAdvance(&f->info, static_cast<int>(cps[i]), static_cast<int>(cps[i + 1]))) * m.scale;
+    }
+    return x;
+}
+
+Value char2bitmap(Object*, std::vector<Value>& a) {
+    const std::string text = arg_str(a, 0);
+    const int px = a.size() > 1 ? static_cast<int>(a[1].i) : 16;
+    static const bool trace = std::getenv("M72_TEXT_TRACE") != nullptr;
+    if (trace) LOG_I("Char2Bitmap px=%d font=%s \"%s\"", px, arg_str(a, 2).c_str(), text.c_str());
+    Font* f = font(arg_str(a, 2));
+    if (!f || px <= 0) return {};
+    const Metrics m = metrics_for(f, px);
+    const auto cps = utf8_codepoints(text);
+    const int w = static_cast<int>(measure(f, m, cps) + 0.5f);
+    if (w == 0 || m.height == 0) return {};
+    auto bmp = std::make_shared<ndk::Bitmap>();
+    bmp->width = w;
+    bmp->height = m.height;
+    bmp->format = 8;   // ALPHA_8
+    bmp->bpp = 1;
+    bmp->pixels.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(m.height), 0);
+    const float baseline = static_cast<float>(m.height) - m.descent;
+    float x = 0;
+    for (std::size_t i = 0; i < cps.size(); ++i) {
+        const int cp = static_cast<int>(cps[i]);
+        int adv, lsb, x0, y0, x1, y1;
+        stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
+        const float fx = x - std::floor(x);
+        stbtt_GetCodepointBitmapBoxSubpixel(&f->info, cp, m.scale, m.scale, fx, 0, &x0, &y0, &x1, &y1);
+        const int gw = x1 - x0, gh = y1 - y0;
+        if (gw > 0 && gh > 0) {
+            std::vector<std::uint8_t> g(static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh));
+            stbtt_MakeCodepointBitmapSubpixel(&f->info, g.data(), gw, gh, gw, m.scale, m.scale, fx, 0, cp);
+            const int ox = static_cast<int>(std::floor(x)) + x0, oy = static_cast<int>(baseline) + y0;
+            for (int yy = 0; yy < gh; ++yy)
+                for (int xx = 0; xx < gw; ++xx) {
+                    const int X = ox + xx, Y = oy + yy;
+                    if (X < 0 || Y < 0 || X >= w || Y >= m.height) continue;
+                    auto& dst = bmp->pixels[static_cast<std::size_t>(Y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(X)];
+                    dst = std::max(dst, g[static_cast<std::size_t>(yy) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(xx)]);
+                }
+        }
+        x += static_cast<float>(adv) * m.scale;
+        if (i + 1 < cps.size()) x += static_cast<float>(stbtt_GetCodepointKernAdvance(&f->info, cp, static_cast<int>(cps[i + 1]))) * m.scale;
+    }
+    auto obj = make_object("android/graphics/Bitmap");
+    obj->host = bmp;
+    return Value::O(obj);
+}
+
+}  // namespace
+
+std::vector<std::uint32_t> utf8_decode(const std::string& s) { return utf8_codepoints(s); }
+
+std::string utf8_encode(const std::vector<std::uint32_t>& cps) {
+    std::string out;
+    for (std::uint32_t c : cps) {
+        if (c < 0x80) out += static_cast<char>(c);
+        else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
+std::vector<float> draw_text(std::vector<std::uint8_t>& rgba, int w, int h, float x, float top, int px,
+                             const std::string& font_asset, const std::vector<std::uint32_t>& cps,
+                             std::uint32_t rgb) {
+    std::vector<float> stops;
+    stops.reserve(cps.size() + 1);
+    Font* f = font(font_asset);
+    if (!f || px <= 0) {
+        stops.assign(cps.size() + 1, x);
+        return stops;
+    }
+    const Metrics m = metrics_for(f, px);
+    const float baseline = top + static_cast<float>(m.height) - m.descent;
+    const float cr = static_cast<float>((rgb >> 16) & 0xFF), cg = static_cast<float>((rgb >> 8) & 0xFF),
+                cb = static_cast<float>(rgb & 0xFF);
+    for (std::size_t i = 0; i < cps.size(); ++i) {
+        stops.push_back(x);
+        const int cp = static_cast<int>(cps[i]);
+        int adv, lsb, x0, y0, x1, y1;
+        stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
+        const float fx = x - std::floor(x);
+        stbtt_GetCodepointBitmapBoxSubpixel(&f->info, cp, m.scale, m.scale, fx, 0, &x0, &y0, &x1, &y1);
+        const int gw = x1 - x0, gh = y1 - y0;
+        if (gw > 0 && gh > 0) {
+            std::vector<std::uint8_t> g(static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh));
+            stbtt_MakeCodepointBitmapSubpixel(&f->info, g.data(), gw, gh, gw, m.scale, m.scale, fx, 0, cp);
+            const int ox = static_cast<int>(std::floor(x)) + x0, oy = static_cast<int>(baseline) + y0;
+            for (int yy = 0; yy < gh; ++yy)
+                for (int xx = 0; xx < gw; ++xx) {
+                    const int X = ox + xx, Y = oy + yy;
+                    if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+                    const float a = g[static_cast<std::size_t>(yy) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(xx)] / 255.0f;
+                    if (a <= 0) continue;
+                    std::uint8_t* d = &rgba[(static_cast<std::size_t>(Y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(X)) * 4];
+                    d[0] = static_cast<std::uint8_t>(d[0] + (cr - d[0]) * a);
+                    d[1] = static_cast<std::uint8_t>(d[1] + (cg - d[1]) * a);
+                    d[2] = static_cast<std::uint8_t>(d[2] + (cb - d[2]) * a);
+                    d[3] = 255;
+                }
+        }
+        x += static_cast<float>(adv) * m.scale;
+        if (i + 1 < cps.size()) x += static_cast<float>(stbtt_GetCodepointKernAdvance(&f->info, cp, static_cast<int>(cps[i + 1]))) * m.scale;
+    }
+    stops.push_back(x);
+    return stops;
+}
+
+namespace {
+Value char2bitmap_w(Object*, std::vector<Value>& a) {
+    Font* f = font(arg_str(a, 2));
+    const int px = a.size() > 1 ? static_cast<int>(a[1].i) : 16;
+    if (!f || px <= 0) return Value::I(0);
+    const Metrics m = metrics_for(f, px);
+    return Value::I(static_cast<std::int64_t>(measure(f, m, utf8_codepoints(arg_str(a, 0))) + 0.5f));
+}
+}  // namespace
+
+void install(const AppInfo& info) {
+    g_app = info;
+    const std::string act = kAct, st = kStorage, ctx = kCtx, pm = kPm;
+
+    // ---- local.mediav.MyNativeActivity (static helpers) ----
+    register_java(act + ".GetAPKPath", [](Object*, auto&) { return S(g_app.apk_guest_path); });
+    register_java(act + ".GetAssetManager", [](Object*, auto&) {
+        static Ref am = make_object("android/content/res/AssetManager");
+        return Value::O(am);
+    });
+    register_java(act + ".GetAssetOffset", [](Object*, std::vector<Value>& a) {
+        const auto* e = apk::assets().find(arg_str(a, 0));
+        return Value::I(e && e->stored() && e->apk_path == g_app.base_apk_host ? static_cast<std::int64_t>(e->data_offset) : 0);
+    });
+    register_java(act + ".getDeviceModel", [](Object*, auto&) { return S("m72port-PC"); });
+    register_java(act + ".GetBatteryLevel", [](Object*, auto&) { return Value::I(100); });
+    register_java(act + ".GetBootTime", [](Object*, auto&) {
+        using namespace std::chrono;
+        return Value::I(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+    });
+    register_java(act + ".GetNetworkType", [](Object*, auto&) { return Value::I(1); });
+    register_java(act + ".IsOtherAudioPlaying", [](Object*, auto&) { return Value::I(0); });
+    register_java(act + ".getMyVersion", [](Object*, auto&) { return S(g_app.version_name); });
+    register_java(act + ".getMyVersionCode", [](Object*, auto&) { return S(std::to_string(g_app.version_code)); });
+    for (const char* n : {"GetPickerText", "GetTextBoxText", "WebViewPopupGetURL", "getAppOpenUrlQuery"})
+        register_java(act + "." + n, [](Object*, auto&) { return S(""); });
+
+    // ---- text box (EditBoxActivity) ----
+    register_java(act + ".ShowEditBox", [](Object*, std::vector<Value>& a) {
+        auto I = [&](std::size_t i) { return i < a.size() ? static_cast<int>(a[i].i) : 0; };
+        const float k = 720.0f / static_cast<float>(ndk::screen_width());   // screen -> design space
+        auto S = [&](std::size_t i) { return static_cast<int>(static_cast<float>(I(i)) * k + 0.5f); };
+        ui::editbox::open(S(0), S(1), S(2), S(3), arg_str(a, 4), arg_str(a, 5), I(6) > 0 ? S(6) : I(6), arg_str(a, 8), I(9));
+        return Value{};
+    });
+    register_java(act + ".IsOpenEditBox", [](Object*, auto&) { return Value::I(ui::editbox::is_open() ? 1 : 0); });
+    register_java(act + ".GetEditBoxText", [](Object*, auto&) { return S(ui::editbox::text()); });
+
+    // ---- movies (MoviePlayer -> MediaPlayerActivity) ----
+    const std::string mp = "local/mediav/MoviePlayer";
+    register_java(mp + ".SetMovie", [](Object*, std::vector<Value>& a) {
+        if (!arg_str(a, 1).empty()) LOG_W("movie subtitles are not shown yet");
+        media::set_movie(arg_str(a, 0), 0, 0, a.size() > 4 ? a[4].i != 0 : true);
+        return Value{};
+    });
+    register_java(mp + ".SetMovieDB", [](Object*, std::vector<Value>& a) {
+        media::set_movie(arg_str(a, 0), a.size() > 3 ? static_cast<std::uint64_t>(a[3].i) : 0,
+                         a.size() > 4 ? static_cast<std::uint64_t>(a[4].i) : 0, true);
+        return Value{};
+    });
+    register_java(mp + ".SetVolume", [](Object*, std::vector<Value>& a) {
+        media::set_volume(a.empty() ? 1.0f : static_cast<float>(a[0].d));
+        return Value{};
+    });
+    register_java(mp + ".Play", [](Object*, auto&) {
+        media::play();
+        return Value{};
+    });
+    register_java(mp + ".IsPlaying", [](Object*, auto&) { return Value::I(0); });
+    register_java(mp + ".GetCurrentTime", [](Object*, auto&) { return Value::I(-1); });
+    register_java(mp + ".Show", [](Object*, auto&) { return Value{}; });
+    register_java(mp + ".Stop", [](Object*, auto&) { return Value{}; });
+
+    // ---- local.mediav.Storage ----
+    register_java(st + ".GetInternalFilesDirPath", [](Object*, auto&) { return S(int_files()); });
+    register_java(st + ".GetExternalFilesDirPath", [](Object*, auto&) { return S(ext_files()); });
+    register_java(st + ".GetObbFilesDirPath", [](Object*, auto&) { return S("/storage/emulated/0/Android/obb/" + g_app.package); });
+    register_java(st + ".GetObbMainFileName", [](Object*, auto&) {
+        return S("main." + std::to_string(g_app.version_code) + "." + g_app.package + ".obb");
+    });
+    register_java(st + ".GetObbPatchFileName", [](Object*, auto&) {
+        return S("patch." + std::to_string(g_app.version_code) + "." + g_app.package + ".obb");
+    });
+    register_java(st + ".GetPackageName", [](Object*, auto&) { return S(g_app.package); });
+    register_java(st + ".Initialize", [](Object*, auto&) { return Value::I(1); });
+    register_java(st + ".GetAssetManager", [](Object*, auto&) {
+        static Ref am = make_object("android/content/res/AssetManager");
+        return Value::O(am);
+    });
+
+    // ---- android.content.Context ----
+    register_java(ctx + ".getPackageName", [](Object*, auto&) { return S(g_app.package); });
+    register_java(ctx + ".getFilesDir", [](Object*, auto&) { return Value::O(file_obj(int_files())); });
+    register_java(ctx + ".getExternalFilesDir", [](Object*, auto&) { return Value::O(file_obj(ext_files())); });
+    register_java(ctx + ".getCacheDir", [](Object*, auto&) { return Value::O(file_obj("/data/user/0/" + g_app.package + "/cache")); });
+    register_java(ctx + ".getClassLoader", [](Object*, auto&) {
+        static Ref cl = make_object("java/lang/ClassLoader");
+        return Value::O(cl);
+    });
+    register_java(ctx + ".getPackageManager", [](Object*, auto&) {
+        static Ref p = make_object("android/content/pm/PackageManager");
+        return Value::O(p);
+    });
+    register_java(ctx + ".getApplicationInfo", [](Object*, auto&) { return Value::O(app_info_obj()); });
+    register_java("java/lang/ClassLoader.loadClass", [](Object*, std::vector<Value>& a) {
+        std::string n = arg_str(a, 0);
+        for (auto& ch : n)
+            if (ch == '.') ch = '/';
+        return Value::O(jni::class_object(n));
+    });
+    register_java("java/io/File.getAbsolutePath", [](Object* self, auto&) { return S(self ? self->str : ""); });
+    register_java("java/io/File.getPath", [](Object* self, auto&) { return S(self ? self->str : ""); });
+    register_java("java/lang/Object.toString", [](Object* self, auto&) { return S(self ? self->str : "null"); });
+
+    // ---- PackageManager: answer like an unmodified install of the genuine APK ----
+    const std::string nnf = "android/content/pm/PackageManager$NameNotFoundException";
+    register_java(pm + ".getApplicationInfo", [nnf](Object*, std::vector<Value>& a) -> Value {
+        if (arg_str(a, 0) != g_app.package) throw jni::Throw{nnf, arg_str(a, 0)};   // root/cheat apps: not installed
+        return Value::O(app_info_obj());
+    });
+    register_java(pm + ".getPackageInfo", [nnf](Object*, std::vector<Value>& a) -> Value {
+        if (arg_str(a, 0) != g_app.package) throw jni::Throw{nnf, arg_str(a, 0)};
+        auto pi = make_object("android/content/pm/PackageInfo");
+        pi->fields["packageName"] = S(g_app.package);
+        pi->fields["versionName"] = S(g_app.version_name);
+        pi->fields["versionCode"] = Value::I(g_app.version_code);
+        auto sig = make_object("android/content/pm/Signature");
+        sig->bytes = signing_cert();
+        auto sigs = make_object("[Landroid/content/pm/Signature;");
+        sigs->elems.push_back(sig);
+        pi->fields["signatures"] = Value::O(sigs);
+        pi->fields["applicationInfo"] = Value::O(app_info_obj());
+        return Value::O(pi);
+    });
+    register_java(pm + ".getInstallerPackageName", [](Object*, auto&) { return S("com.android.vending"); });
+    register_java("android/content/pm/Signature.toByteArray", [](Object* self, auto&) {
+        auto arr = make_object("[B");
+        if (self) arr->bytes = self->bytes;
+        return Value::O(arr);
+    });
+    register_java("android/content/pm/Signature.hashCode", [](Object* self, auto&) {
+        std::int32_t h = 0;   // java.util.Arrays.hashCode(byte[])
+        if (self)
+            for (std::uint8_t b : self->bytes) h = 31 * h + static_cast<std::int8_t>(b);
+        return Value::I(h);
+    });
+    register_java("android/os/Debug.isDebuggerConnected", [](Object*, auto&) { return Value::I(0); });
+
+    // ---- android.os.Build: identifies the port honestly, without emulator/root markers ----
+    const std::pair<const char*, const char*> build[] = {
+        {"FINGERPRINT", "m72port/pc/pc:9/PQ3A.190801.002/2011:user/release-keys"}, {"MODEL", "m72port-PC"},
+        {"MANUFACTURER", "m72port"}, {"BRAND", "m72port"}, {"DEVICE", "pc"}, {"PRODUCT", "pc"}, {"HARDWARE", "pc"},
+        {"BOARD", "pc"}, {"TAGS", "release-keys"}, {"TYPE", "user"}, {"HOST", "m72port"}};
+    for (auto& [k, v] : build) jni::register_static_field("android/os/Build", k, S(v));
+    jni::register_static_field("android/os/Build$VERSION", "SDK_INT", Value::I(28));
+    jni::register_static_field("android/os/Build$VERSION", "RELEASE", S("9"));
+
+    // ---- text rendering ----
+    register_java("local/mediav/Text2Bitmap2.Char2Bitmap", char2bitmap);
+    register_java("local/mediav/Text2Bitmap2.Char2BitmapW", char2bitmap_w);
+}
+
+}  // namespace m72::java

@@ -1,0 +1,45 @@
+#pragma once
+// EGL + OpenGL ES 2.0 for the game. With a window: real GLES on the host (default framebuffer
+// virtualized at the game resolution, scaled into the window). Headless: state-tracking stubs.
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace m72::gles {
+
+// Host-drawn images shown over the game (movie frames, the text box), placed in game coordinates.
+// Set from any thread; drawn by eglSwapBuffers / present_now().
+struct OverlayImage {
+    std::shared_ptr<const std::vector<std::uint8_t>> rgba;   // w*h*4, top-left origin
+    int w = 0, h = 0;
+    std::uint64_t version = 0;              // change it whenever the pixels change
+    float x = 0, y = 0, dw = 0, dh = 0;     // destination rectangle (game coordinates)
+    bool backdrop = false;                  // first fill the whole game area with black
+    bool screen = false;                    // x/y/dw/dh are window pixels (top-left), not game space
+};
+enum OverlayLayer { kLayerMovie = 0, kLayerMovieSkip, kLayerEditBox, kLayerMenu, kOverlayLayers };
+void set_overlay(int layer, const OverlayImage& img);
+void clear_overlay(int layer);
+// Window background around the game: "black"/"" = none, otherwise an image file (PNG/JPG), drawn
+// to fill the window. Decoded on the calling thread, uploaded on the next present.
+bool set_background(const std::string& image_path);
+// True on the thread that holds the game's GL context (real GL only).
+bool on_gl_thread();
+// Multisample anti-aliasing for the game's 3D render targets and the screen: 0 (off), 2, 4, 8.
+// Clamped to what the GPU supports; takes effect at the next framebuffer bind.
+void set_msaa(int samples);
+// Called on the GL thread before each game frame is shown (frame pacing).
+void set_frame_pacer(void (*fn)());
+// GL thread only: show the last game frame plus overlays again (used while the game is held).
+void present_now();
+
+// Render resolution (the game's screen) and the virtual 720x1280 space overlays are placed in.
+void set_game_resolution(int w, int h, int virtual_w, int virtual_h);
+std::uint64_t frames_swapped();
+std::uint64_t draws_last_frame();
+std::uint64_t shader_count();
+// Save the frame rendered on frame number `frame` as a PNG (real GL only).
+void request_screenshot(std::uint64_t frame, const std::string& png_path);
+
+}  // namespace m72::gles

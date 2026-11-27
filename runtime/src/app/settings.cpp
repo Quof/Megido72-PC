@@ -1,0 +1,83 @@
+#include "app/settings.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <string>
+
+#include "core/log.h"
+#include "platform/platform.h"
+
+namespace m72::app {
+
+namespace {
+std::string trim(const std::string& s) {
+    const auto a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    const auto b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+}  // namespace
+
+Settings load_settings(const std::string& path) {
+    Settings s;
+    std::FILE* f = platform::fopen_utf8(path, "rb");
+    if (!f) return s;
+    std::string text;
+    char buf[4096];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+    std::fclose(f);
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        line = trim(line.substr(0, line.find_first_of("#;")));
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
+        if (k == "window") {
+            int w = 0, h = 0;
+            if (std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) {
+                s.window_w = w;
+                s.window_h = h;
+            }
+        } else if (k == "fullscreen") s.fullscreen = v == "1" || v == "yes" || v == "true";
+        else if (k == "scale") s.native_scale = v == "native";
+        else if (k == "background" && !v.empty()) s.background = v;
+        else if (k == "volume") s.volume = std::max(0, std::min(100, std::atoi(v.c_str())));
+        else if (k == "mute") s.mute = v == "1" || v == "yes" || v == "true";
+        else if (k == "cursor_speed") s.cursor_speed = v == "slow" ? 0 : v == "fast" ? 2 : 1;
+        else if (k == "msaa") s.msaa = std::max(0, std::min(8, std::atoi(v.c_str())));
+        else if (k == "fps") s.fps = v == "display" ? 0 : std::max(30, std::min(240, std::atoi(v.c_str())));
+        else if (k == "render_scale") s.render_scale = v == "match" ? 0.0f : std::max(1.0f, std::min(3.0f, static_cast<float>(std::atof(v.c_str()))));
+    }
+    LOG_I("settings: %s", path.c_str());
+    return s;
+}
+
+void save_settings(const std::string& path, const Settings& s) {
+    std::FILE* f = platform::fopen_utf8(path, "wb");
+    if (!f) {
+        LOG_W("could not write %s", path.c_str());
+        return;
+    }
+    std::fprintf(f,
+                 "# m72host settings (also in the game window: the menu button top right or F1; F11 = fullscreen)\n"
+                 "window = %dx%d        # 1280x720, 1600x900, 1920x1080, 2560x1440, 3840x2160 or any WxH\n"
+                 "fullscreen = %s\n"
+                 "scale = %s             # fit = fill the window height; native = the game's own 720x1280 (1:1)\n"
+                 "background = %s       # default, black, or the path of a PNG/JPG image\n"
+                 "volume = %d                # master volume 0-100 (the game's own BGM/SE/voice settings apply too)\n"
+                 "mute = %s\n"
+                 "cursor_speed = %s        # controller cursor: slow, normal, fast\n"
+                 "msaa = %d                  # anti-aliasing: 0 (off), 2, 4, 8 samples\n"
+                 "fps = %s                  # 30 (original), 60, 120, or display (vsync at the display's refresh rate)\n"
+                 "render_scale = %s         # match (draw at the on-screen size, sharpest text) or 1, 1.5, 2, 3 (x 720x1280); applies at start\n",
+                 s.window_w, s.window_h, s.fullscreen ? "yes" : "no", s.native_scale ? "native" : "fit",
+                 s.background.c_str(), s.volume, s.mute ? "yes" : "no",
+                 s.cursor_speed == 0 ? "slow" : s.cursor_speed == 2 ? "fast" : "normal", s.msaa,
+                 s.fps == 0 ? "display" : std::to_string(s.fps).c_str(),
+                 s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str());
+    std::fclose(f);
+}
+
+}  // namespace m72::app

@@ -1,0 +1,29 @@
+// Windows resources for m72host (configured by CMake): the application icon shown by Explorer, the
+// taskbar and Alt+Tab, and version information (Task Manager shows FileDescription).
+// Japanese text as UTF-16 escapes (resource compilers disagree on source code pages).
+
+1 ICON "@M72_ICON_ICO@"
+
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041104B0"
+        BEGIN
+            VALUE "FileDescription", L"\x30E1\x30AE\x30C9\xFF17\xFF12"
+            VALUE "ProductName", L"\x30E1\x30AE\x30C9\xFF17\xFF12"
+            VALUE "InternalName", "m72host"
+            VALUE "OriginalFilename", "m72host.exe"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0411, 0x04B0
+    END
+END

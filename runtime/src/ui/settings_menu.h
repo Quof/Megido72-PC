@@ -1,0 +1,22 @@
+#pragma once
+// The window's Settings menu: a three-line button in the frame's top-right corner (or F1) opens a
+// panel with pages - Gameplay, Graphics, Sound, Controls, Cheats. Changes apply at once and are
+// saved to settings.ini.
+#include <string>
+
+#include "app/settings.h"
+
+namespace m72::ui::settings_menu {
+
+// Applies the saved settings (volume, cursor speed, background) and remembers where to save them.
+// default_background: the built-in artwork (used when the setting is "default").
+void init(const std::string& settings_path, const app::Settings& s, const std::string& default_background);
+// Resolves a background setting to an image path ("" = black).
+std::string background_path(const std::string& setting);
+
+void tick();                                       // main thread
+bool on_click(int action, float px, float py);     // window pixels; true = consumed (not for the game)
+void toggle();                                     // F1
+void on_display_changed();                         // F11 / Alt+Enter: remember fullscreen
+
+}  // namespace m72::ui::settings_menu

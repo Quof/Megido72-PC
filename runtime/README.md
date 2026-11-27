@@ -1,0 +1,177 @@
+# m72host — native runtime
+
+Runs Megido 72's original ARM64 `libgk.so` (offline build 2.0.1) natively on **Windows and Linux**:
+the ARM64 code is recompiled to x86-64 at runtime by **dynarmic**, and every Android/OS service the
+game uses is implemented on the host ("HLE"). No Android, no emulator VM.
+
+## Build
+
+### Windows (portable toolchain already in `../tools`)
+```powershell
+.\build.ps1            # llvm-mingw clang + CMake + Ninja -> build-win\m72host.exe
+```
+Movies use FFmpeg (LGPL shared build in `../tools/ffmpeg`, BtbN n8.1); its DLLs are copied next to
+the exe. Without it the build still works and movies are skipped. (For releases, a trimmed FFmpeg
+with only the H.264/AAC decoders and the MP4 demuxer would cut the ~180 MB of DLLs to a few MB.)
+
+### Linux
+Needs GCC ≥ 12 or Clang ≥ 15, CMake ≥ 3.24, Ninja, and Boost headers (`libboost-dev`, or the
+extracted release in `../tools/boost`). Optional, for movies: pkg-config + FFmpeg development
+packages (`libavformat-dev libavcodec-dev libswscale-dev libswresample-dev`).
+```sh
+./build.sh             # -> build-linux/m72host
+```
+_Not yet verified on Linux (no WSL2/CI on the dev machine yet); the code has no Windows-only parts
+outside `src/platform/win32`._
+
+## Run
+```powershell
+build-win\m72host.exe                      # continue your imported save
+build-win\m72host.exe --new-game           # new game from the opening (own save profile)
+build-win\m72host.exe --new-game --fresh-save   # ...starting over
+```
+The game (portrait 720×1280) is framed in a landscape window (default 1920×1080) over a background
+artwork. **Settings**: the ☰ button in the top-right corner (or F1) opens pages for Gameplay,
+Graphics (window size presets 720p–4K, fullscreen, fit vs native 1:1 game picture, render
+resolution (default 3×), anti-aliasing (default 4× MSAA), frame rate (default 60; 30/120/display),
+background),
+Sound (master volume, mute), Controls (controller cursor speed, key list) and Cheats; they are saved
+in `runtime/settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game at its own
+720×1280 with 1:1 pixels whenever the window is tall enough (e.g. the 2560×1440 preset).
+
+Controls: mouse = touch, right click / Esc / Backspace = Back. Controller: left stick / D-pad move a
+cursor, A = tap (hold to drag), B = Back, right stick = swipe.
+Text boxes (e.g. the player name): type normally (IME works), Enter or click outside = OK, Esc =
+cancel, Ctrl+V = paste. Movies: the SKIP button, Esc, Enter, Space or controller B/Start skip.
+Log: `runtime/m72host.log`. The original game folder is only ever read; saves go to
+`runtime/save/continue` or `runtime/save/newgame`.
+
+## Layout
+| Path | Purpose |
+|---|---|
+| `src/core/guest_memory.*` | 64 GiB reserved guest arena (dynarmic fastmem layout), page commit tracking, heap/mmap allocators |
+| `src/core/elf_loader.*` | AArch64 ELF loader + relocations (RELATIVE/ABS64/GLOB_DAT/JUMP_SLOT) |
+| `src/core/cpu.*` | dynarmic A64 wrapper; per-host-thread CPU stack for nested host→guest calls; exclusive monitor; faults |
+| `src/core/hle.*` | HLE registry (`HLE_FN`), AAPCS64 argument access, varargs/va_list, printf engine |
+| `src/core/runtime.*` | thunk table (`SVC #n; RET` per import), SVC dispatch, library loading/binding, symbolization |
+| `src/hle/libc_*.cpp` | bionic libc: memory, strings, ctype, wide chars, printf, process, log, locale, time, math, dl* |
+| `src/hle/pthread.cpp` | pthreads on real host threads: mutex/cond/rwlock/sem/keys/once/create/join |
+| `src/hle/jni.*` | JavaVM/JNIEnv (241 thunked slots), object model, `Call*Method` family, Java method table |
+| `src/hle/syscall.cpp` | raw `svc #0` Linux syscalls (used by the anti-tamper code), synthesized `/proc` |
+| `src/hle/vfs.*`, `libc_stdio.cpp` | Android path mapping, read-only originals + copy-on-write save folder, fd table, pipes, stdio, scanf |
+| `src/hle/apk.*` | zip reader (exact asset offsets, miniz inflate), signing-certificate extraction |
+| `src/hle/android_ndk.*` | ALooper, AInputQueue + input injection, AAssetManager, AConfiguration, sensors, AndroidBitmap |
+| `src/hle/egl_gles.*` | EGL + GLES passthrough to the host context (virtual default framebuffer, ETC1→ETC2, client arrays, OES VAOs); presents the frame: background, game picture (fit or 1:1), gold frame, overlay layers |
+| `src/hle/opensl.cpp`, `audio.h` | OpenSL ES on SDL3 audio: buffer-queue players → SDL audio streams mixed on one device, callbacks from a host audio thread, volume (mB), playback rate, master volume |
+| `src/hle/java_android.*` | Java methods: MyNativeActivity, Storage, Context, PackageManager, Build, Text2Bitmap2 (stb_truetype) |
+| `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
+| `src/app/game_patches.*`, `patches/m72_patches.py` | game patches run inside the game's own Python (see below) |
+| `patches/debug/*.py` | debug helpers for `--py` (scene/state tracer, jump to an opening step) |
+| `src/platform/window_sdl.cpp` | SDL3 window, GLES context, letterbox, mouse/keyboard/controller input, text input/IME |
+| `src/ui/edit_box.*` | the game's text box (Android EditBoxActivity): host-drawn with the game font, keyboard/IME input |
+| `src/ui/settings_menu.*`, `src/app/settings.*` | the ☰ Settings menu (window pixels, drawn with the game font) and settings.ini |
+| `assets/background.jpg` | window background: original placeholder art from `tools/scripts/make_background.py` (copied next to the exe) |
+| `assets/icon.png`, `icon.ico`, `src/platform/win32/m72host.rc.in` | app icon (window title bar via SDL; exe icon + version info "メギド７２" via the Windows resource; `tools/scripts/make_icon.py` builds the .ico) |
+| `src/media/movie.*` | movies (Android MoviePlayer): FFmpeg decode, SDL audio, frames drawn over the game, holds the game thread like Android's pause |
+| `third_party/{miniz,stb}` | miniz 3.1.2 (MIT), stb_truetype @ 6b5799b (public domain/MIT) |
+| `src/platform/{win32,posix}` | the only OS-specific code: address-space reserve/commit, exe dir, thread names |
+| `third_party/dynarmic` | azahar-emu/dynarmic @ `a466015` (+ bundled externals) |
+| `cmake/compat/m72_compat_std.h` | force-included std headers for third-party code on new toolchains |
+
+## Design notes
+* **Guest pointers:** guest address `g` is host address `mem.base() + g`; HLE code uses `mem.ptr<T>(g)`.
+* **Imports:** each imported function gets an 8-byte thunk `SVC #n; RET`. `SVC #0` is reserved for real
+  Linux syscalls (x8 = number), `#1` returns to the host, `#2` ends a guest thread.
+* **Nested calls:** a dynarmic `Jit` cannot be re-entered while running, so `guest_call()` from inside an
+  HLE function (e.g. `pthread_once`, `qsort` comparators) uses the next CPU in the thread's CPU stack.
+* **Threads:** every guest thread is a real host thread with its own JIT, TLS block (`TPIDR_EL0`, errno at
+  +0x800, stack guard at +0x28) and stack in the guest mmap arena.
+
+## Phase 2 milestone (2026-11-27)
+`m72host --fresh-save --taps 400:360:900` boots natively to the **home screen with the user's save**:
+* static constructors + `JNI_OnLoad`: 0.2 s; Android lifecycle delivered on the main thread
+* title screen after ~5 s (save files decrypted, title text rendered with the game's `TT_Skip-E.ttf`)
+* scripted tap at frame 400 → anti-tamper checks pass → home screen at ~25 s, steady at
+  **93 draws/frame, 108 shaders** (same signature as the explorer), ~21 fps (game's own limiter)
+* zero unimplemented calls; original data folder untouched (writes land in `runtime/save/`)
+* Python explorer needed ~13 minutes for the same path.
+
+Inputs are read straight from the user's files: native libs from `config.arm64_v8a.apk`, assets from
+the base APK + `gk_asset_pack.apk` (exact offsets, like Android), data from the user's `files/` folder.
+
+## Status — Phase 3 reached on Windows
+* Real window: SDL3 + GLES 3.x (WGL ES profile). The game's default framebuffer is a 720×1280 FBO
+  blitted letterboxed to the resizable window; the window framebuffer is linear (non-sRGB) so colours
+  match the device. Title ~29 fps, quest map and battles render.
+* Input: mouse → touch, Back keys, controller virtual cursor.
+* `--new-game` profile hides the imported save keys (`_xxx_*`, incl. the offline-start snapshot) so
+  the game starts fresh; the imported save stays untouched in its own profile.
+
+### Game patches (`patches/m72_patches.py`)
+The engine starts a new Python 2.7 interpreter for every scene (`Py_Finalize` + `Py_InitializeEx`).
+libgk calls `Py_InitializeEx` through its own PLT, so `game_patches.cpp` points that slot
+(`GuestLib::redirect_plt`) at a host hook that starts the interpreter and then runs the patch script
+with `PyRun_SimpleString` — same thread, before any game script. The script wraps game functions in
+memory (via an `__import__` hook); no game file is changed.
+* **Preamble skipped:** end-of-service/refund notice, offline terms dialog (answered "agree"), the
+  "play with headphones" card (the opening narration after it is kept).
+* **Fresh starts get the full game.** The offline build only gives the full game to players carrying
+  an account snapshot (`os_data`) from the online service; anyone else becomes an "offline-only"
+  start: the opening skips the demo battle (quest 1000, the first ~30 s of cinematics) plus battles
+  1001–1005 and the first summon, and ends in a story-reader hub without a quest map. The in-game
+  story viewer starts after that point, so those parts were unreachable. Fresh starts are no longer
+  flagged offline-only: they play the original opening (with its "skip the tutorial?" choice) and
+  continue to the quest map. Existing saves are not changed.
+
+Debugging: `--py FILE` runs an extra script right after the patches, e.g.
+`--py patches/debug/trace_scenes.py` logs which scene line the game waits on (and its state
+variables) plus failing `network.*` calls; `patches/debug/jump_first_start.py` jumps a new game's
+opening to a given step.
+
+### Text box and movies
+* **Text box** (`MyNativeActivity.ShowEditBox/IsOpenEditBox/GetEditBoxText`): on the phone a separate
+  EditText screen with the soft keyboard. Here the box is drawn at the position/size the game asks
+  for, with the game's font, fed by SDL text input (IME composition shown underlined).
+* **Movies** (`MoviePlayer.SetMovie/SetVolume/Play`): on the phone `Play()` starts a separate video
+  screen and the game simply stays paused until it closes (the engine's own `IsPlaying()` is
+  hard-wired to false). Here `Play()` decodes with FFmpeg on a worker thread, plays the sound through
+  SDL, draws frames over the game (A/V synced to the audio clock) and returns when the movie ends or
+  is skipped — on the game's GL thread it presents frames itself. The opening movie comes straight
+  from the APK (`assets/movie_opening.mp4`, H.264 540×960 + AAC).
+* Not yet: movie subtitles (`.srt`, unused by the opening), WebView.
+
+### Render resolution and frame rate
+* **Render resolution**: the runtime tells the game its screen is larger than 720×1280 and the engine
+  scales its own UI (DisplayInfo: screen / design size) and asks for text bitmaps at the matching
+  pixel size (e.g. 72 px instead of 24 px at 3×). Default **3×** (2160×3840, supersampling); 1×–2×,
+  or **Match** (draws at the picture's on-screen size, shown 1:1). Shrinking to the window uses an
+  area-filter shader (16 bilinear taps per window pixel) so the extra detail is kept and text stays
+  crisp. Applies at start. Host-side coordinates (touch, overlays, the text box) stay in the
+  720×1280 design space.
+* **Anti-aliasing (MSAA)**: the game renders its 3D scenes into its own framebuffer (colour texture
+  + depth) and composites them onto the screen. Like `EXT_multisampled_render_to_texture`, every
+  game framebuffer with a depth attachment (and the screen) gets a multisampled twin while bound,
+  resolved into the game's texture when the game switches away / before each present. Off, 2×,
+  **4×** (default), 8× (clamped to the GPU); changes apply live.
+* **Frame rate**: the game asks for 30 fps (measured time step). libgk's `SetTargetFPS`/`SetFPS` are
+  hooked through its PLT (`app/frame_rate.cpp`) so the choice wins: 30 (original), **60** (default),
+  120, or the display's refresh rate (vsync). Game time stays measured, so speed is right even when
+  a frame is late. ≤60: the engine's own limiter (now with precise sleeps); 120: the runtime paces
+  frames itself. Measured: quest map 120 fps, demo battle 113–119 fps at 120.
+
+### Sound (OpenSL ES)
+The game decodes its Ogg files itself and plays PCM through OpenSL ES buffer queues: one player per
+sound effect (22.05 kHz mono, single buffer, completion callback, volume + playback rate) and
+3-buffer streams for BGM and voices (44.1 kHz). Each player becomes an SDL audio stream bound to one
+output device (SDL mixes and resamples); a host "OpenSL callbacks" thread retires buffers as the
+device consumes them and runs the game's callbacks, as Android's audio thread does. Without an audio
+device the same bookkeeping runs on a clock (silent but identical behaviour).
+Debug: `M72_SL_TRACE=1` logs players; `M72_AUDIO_DUMP=file.raw` records the final mix (float32
+stereo at the device rate); `--py patches/debug/trace_sound.py` logs the game's music/SE requests.
+
+## Options
+`--stage init|boot`, `--headless`, `--frames N`, `--seconds S`, `--taps F:X:Y,...` (screen is
+720×1280 portrait), `--screenshot F:FILE`, `--type F:TEXT` (type into an open text box;
+`<enter>`/`<esc>`), `--click F:X:Y` (window-pixel click for the window UI), `--window WxH|fullscreen`,
+`--scale fit|native`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
+folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`.

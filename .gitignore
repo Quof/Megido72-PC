@@ -1,0 +1,42 @@
+# Megido 72 PC port: only the port's own work is tracked (runtime source, explorer, scripts, docs).
+# Never commit the game itself (APK/XAPK, extracted data, decompiled code), save data, or the
+# downloaded toolchains/SDKs.
+
+# ---- the game and the emulator used for reference
+/com.dena.a12021245/
+/com.dena.a12021245.7z
+/BlueStacks*
+*.apk
+*.apks
+*.xapk
+*.obb
+*.mvgl
+
+# ---- extracted game files, decompiled scripts/Java/native code, Ghidra projects
+/work/
+
+# ---- downloaded tools (toolchain, CMake, Ninja, Boost, FFmpeg, JDK, Ghidra, jadx, ...)
+/tools/*
+!/tools/scripts/
+!/tools/ghidra_scripts/
+!/tools/ghidra_headless.ps1
+
+# ---- explorer: run logs and its sandbox (copies of game data and saves)
+/explorer/sandbox/
+/explorer/*.log
+/explorer/*.summary
+/explorer/*.png
+
+# ---- runtime: build output, saves, local settings, logs, screenshots
+/runtime/build-*/
+/runtime/save/
+/runtime/shots/
+/runtime/settings.ini
+/runtime/*.log
+/runtime/*.out
+
+# ---- general
+__pycache__/
+*.pyc
+.vs/
+.vscode/

@@ -1,0 +1,31 @@
+#pragma once
+// Plays the Android side of the app: builds the ANativeActivity, delivers the lifecycle callbacks on the
+// main ("UI") thread, then supervises the running game (frames, scripted input, stop conditions).
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "app/settings.h"
+#include "core/runtime.h"
+
+namespace m72::app {
+
+struct Tap { std::uint64_t frame; float x, y; };
+
+struct BootOptions {
+    bool window = true;                     // false = headless (no window, GL stubs)
+    std::uint64_t stop_after_frames = 0;    // 0 = no frame limit
+    double stop_after_seconds = 0;          // 0 = no time limit (window mode runs until closed)
+    std::vector<Tap> taps;
+    std::vector<std::pair<std::uint64_t, std::string>> screenshots;   // frame -> PNG path
+    std::vector<std::pair<std::uint64_t, std::string>> typing;        // frame -> text ("<enter>", "<esc>")
+    std::vector<Tap> clicks;                // window-UI clicks (window pixels), for testing the frame UI
+    Settings display;                // window size, fullscreen, scaling, background
+    std::string settings_path;              // where the Display menu saves them
+    std::string default_background;         // built-in artwork
+};
+
+// Returns the process exit code.
+int run(Runtime& rt, const BootOptions& opt);
+
+}  // namespace m72::app
