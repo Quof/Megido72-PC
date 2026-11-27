@@ -18,7 +18,7 @@ struct OverlayImage {
     bool backdrop = false;                  // first fill the whole game area with black
     bool screen = false;                    // x/y/dw/dh are window pixels (top-left), not game space
 };
-enum OverlayLayer { kLayerMovie = 0, kLayerMovieSkip, kLayerEditBox, kLayerToast, kLayerMenu, kOverlayLayers };
+enum OverlayLayer { kLayerMovie = 0, kLayerMovieSkip, kLayerEditBox, kLayerToast, kLayerLauncher, kLayerMenu, kOverlayLayers };
 void set_overlay(int layer, const OverlayImage& img);
 void clear_overlay(int layer);
 // Window background around the game: "black"/"" = none, otherwise an image file (PNG/JPG), drawn
@@ -33,6 +33,9 @@ void set_msaa(int samples);
 void set_frame_pacer(void (*fn)());
 // GL thread only: show the last game frame plus overlays again (used while the game is held).
 void present_now();
+// Main thread, before the game has started (setup and save-select screens): show the window
+// background, the frame and the overlays, without a game picture. Optionally saves the window as PNG.
+void present_host(const std::string& capture_png = "");
 
 // Render resolution (the game's screen) and the virtual 720x1280 space overlays are placed in.
 void set_game_resolution(int w, int h, int virtual_w, int virtual_h);

@@ -17,6 +17,12 @@ bool decommit(void* p, std::size_t size);
 std::size_t page_size();
 // Directory containing the running executable (UTF-8).
 std::string executable_dir();
+// Per-user data folder for this program when its own folder is read-only (UTF-8):
+// %APPDATA%\Megido72 on Windows, $XDG_DATA_HOME/megido72 (~/.local/share/megido72) on Linux.
+std::string user_data_dir();
+// Windows: the program is a GUI app (no console window of its own); when started from a terminal,
+// print to that terminal. No-op elsewhere.
+void attach_parent_console();
 // The command-line arguments as UTF-8 (Windows passes argv in the ANSI code page).
 std::vector<std::string> utf8_args(int argc, char** argv);
 // Sleep with sub-millisecond precision (frame pacing, the game's own sleeps).
@@ -34,5 +40,7 @@ struct StatInfo {
     std::int64_t mtime = 0;      // seconds since the Unix epoch
 };
 StatInfo stat_utf8(const std::string& path);
+// Move a file or folder to the Recycle Bin (Windows) / Trash (Linux desktops). False if not possible.
+bool move_to_trash(const std::string& path);
 
 }  // namespace m72::platform

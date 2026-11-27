@@ -30,6 +30,14 @@ Settings load_settings(const std::string& path) {
     std::fclose(f);
     std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
+        // paths: everything after '=' (they may contain '#' or ';')
+        if (const auto eq = line.find('='); eq != std::string::npos) {
+            const std::string k = trim(line.substr(0, eq));
+            if (k == "game_package" || k == "game_data") {
+                (k == "game_package" ? s.game_package : s.game_data) = trim(line.substr(eq + 1));
+                continue;
+            }
+        }
         line = trim(line.substr(0, line.find_first_of("#;")));
         const auto eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -77,6 +85,12 @@ void save_settings(const std::string& path, const Settings& s) {
                  s.cursor_speed == 0 ? "slow" : s.cursor_speed == 2 ? "fast" : "normal", s.msaa,
                  s.fps == 0 ? "display" : std::to_string(s.fps).c_str(),
                  s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str());
+    std::fprintf(f,
+                 "# Your Megido 72 files when they are not next to the program (chosen on first start; empty = search\n"
+                 "# the program's folder). game_package: the 2.0.1 XAPK; game_data: Android/data/com.dena.a12021245/files\n"
+                 "game_package = %s\n"
+                 "game_data = %s\n",
+                 s.game_package.c_str(), s.game_data.c_str());
     std::fclose(f);
 }
 

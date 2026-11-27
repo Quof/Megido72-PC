@@ -22,4 +22,11 @@ bool on_click(int action, float px, float py);     // window pixels; true = cons
 void toggle();                                     // F1
 void on_display_changed();                         // F11 / Alt+Enter: remember fullscreen
 
+// The settings in effect now: the session's settings plus what the player changed in the menu.
+app::Settings current();
+// The game is starting with current() (render-scale changes made before this need no restart).
+void game_started();
+// Saves where the player's game files are (chosen in the first-start dialogs) to settings.ini.
+void remember_game_files(const std::string& package, const std::string& data);
+
 }  // namespace m72::ui::settings_menu

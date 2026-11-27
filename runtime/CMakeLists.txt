@@ -78,6 +78,9 @@ add_executable(m72host
     src/ui/toast.cpp
     src/ui/settings_menu.cpp
     src/app/settings.cpp
+    src/app/game_files.cpp
+    src/app/save_slots.cpp
+    src/ui/launcher.cpp
     src/media/movie.cpp
     src/platform/window_sdl.cpp
     third_party/miniz/miniz.c
@@ -147,10 +150,14 @@ if (WIN32)
     # (tools/scripts/make_icon.py builds it from assets/icon.png).
     enable_language(RC)
     set(M72_ICON_ICO "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.ico")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${M72_ICON_ICO}")
+    set(M72_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/win32/m72host.manifest")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${M72_ICON_ICO}" "${M72_MANIFEST}")
     configure_file(src/platform/win32/m72host.rc.in "${CMAKE_CURRENT_BINARY_DIR}/gen/m72host.rc" @ONLY)
     target_sources(m72host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen/m72host.rc")
     target_compile_definitions(m72host PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    # A windowed program: no console window when started from Explorer (output goes to the terminal
+    # it was started from, see platform::attach_parent_console, and always to m72host.log).
+    set_target_properties(m72host PROPERTIES WIN32_EXECUTABLE ON)
     if (MINGW)
         target_link_options(m72host PRIVATE -static)   # self-contained .exe (no MinGW runtime DLLs)
     endif()

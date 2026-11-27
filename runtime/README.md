@@ -25,10 +25,34 @@ _Not yet verified on Linux (no WSL2/CI on the dev machine yet); the code has no 
 outside `src/platform/win32`._
 
 ## Run
+Each player uses **their own copy** of the game: the Megido 72 **2.0.1 XAPK** (the offline version)
+and the **game data folder** from their phone (`Android/data/com.dena.a12021245/files`, ~6 GB: the
+downloaded data and the save). Neither is ever modified.
+
+**Standalone (portable) use:** put `m72host.exe` (with its DLLs and `assets/`) in a folder, and the
+XAPK and the data folder next to it (or in subfolders up to two levels down, e.g.
+`com.dena.a12021245/files`): they are found automatically. Otherwise the first start asks for them
+(a message box, then the Windows file / folder picker) and remembers them in `settings.ini`
+(`game_package`, `game_data`; delete those lines to choose again). The XAPK's APKs are compressed
+inside it, so the first start unpacks them once to `cache/apk` (~950 MB, a few seconds, progress
+screen). Settings, saves (`saves/`), the cache and `m72host.log` stay in the program's folder; if it
+is read-only they go to `%APPDATA%\Megido72` (Linux: `~/.local/share/megido72`).
+
+**Save slots:** the launcher screen in the window offers **Start new save** (a new game from the
+prologue) and **Select existing save**: every slot with the player's name, rank and when it was last
+played; click one to continue it, or **Delete** it (asks first; the folder goes to the Recycle Bin).
+If the data folder holds a phone save, the list also offers **Phone save** (continue it on the PC; the
+phone files are copied on write, never changed). Each slot is a folder `saves/slotN` with `slot.ini`;
+the game patch writes the player's name/rank to the slot whenever the game saves.
+
+**Development checkout** (no game files next to the exe, but `work/apk2/xapk` and
+`com.dena.a12021245/files` up the tree): settings `runtime/settings.ini`, slots in `runtime/save/`
+(the old `continue` and `newgame` profile folders became the slots "Phone save" and "New game").
 ```powershell
-build-win\m72host.exe                      # continue your imported save
-build-win\m72host.exe --new-game           # new game from the opening (own save profile)
-build-win\m72host.exe --new-game --fresh-save   # ...starting over
+build-win\m72host.exe                      # launcher: new save / select a save
+build-win\m72host.exe --slot slot3         # play a slot directly
+build-win\m72host.exe --profile sweep --fresh-save --background   # throwaway test save, no launcher
+build-win\m72host.exe --new-game           # the old "newgame" folder, no launcher
 ```
 The game (portrait 720×1280) is framed in a landscape window (default 1920×1080) over a background
 artwork. **Settings**: the ☰ button in the top-right corner (or F1) opens pages for Gameplay,
@@ -36,15 +60,15 @@ Graphics (window size presets 720p–4K, fullscreen, fit vs native 1:1 game pict
 resolution (default 3×), anti-aliasing (default 4× MSAA), frame rate (default 60; 30/120/display),
 background),
 Sound (master volume, mute), Controls (controller cursor speed, key list) and Cheats; they are saved
-in `runtime/settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game at its own
+in `settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game at its own
 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. the 2560×1440 preset).
 
 Controls: mouse = touch, right click / Esc / Backspace = Back. Controller: left stick / D-pad move a
 cursor, A = tap (hold to drag), B = Back, right stick = swipe.
 Text boxes (e.g. the player name): type normally (IME works), Enter or click outside = OK, Esc =
 cancel, Ctrl+V = paste. Movies: the SKIP button, Esc, Enter, Space or controller B/Start skip.
-Log: `runtime/m72host.log`. The original game folder is only ever read; saves go to
-`runtime/save/continue` or `runtime/save/newgame`.
+Log: `m72host.log` next to `settings.ini`. On Windows m72host is a windowed program (no console
+window); started from a terminal it prints its log there too.
 
 ## Layout
 | Path | Purpose |
@@ -65,6 +89,9 @@ Log: `runtime/m72host.log`. The original game folder is only ever read; saves go
 | `src/hle/opensl.cpp`, `audio.h` | OpenSL ES on SDL3 audio: buffer-queue players → SDL audio streams mixed on one device, callbacks from a host audio thread, volume (mB), playback rate, master volume |
 | `src/hle/java_android.*` | Java methods: MyNativeActivity, Storage, Context, PackageManager, Build, Text2Bitmap2 (stb_truetype) |
 | `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
+| `src/app/game_files.*` | finding/checking the player's XAPK (or split APKs) and data folder; unpacking the XAPK's APKs to the cache |
+| `src/app/save_slots.*` | save slots: folders + `slot.ini`, player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
+| `src/ui/launcher.*` | the launcher screen (start new save / select existing save / delete) and the progress screen, drawn before the game starts (`gles::present_host`) |
 | `src/app/game_patches.*`, `patches/m72_patches.py` | game patches run inside the game's own Python (see below) |
 | `patches/debug/*.py` | debug helpers for `--py` (scene/state tracer, jump to an opening step) |
 | `src/platform/window_sdl.cpp` | SDL3 window, GLES context, letterbox, mouse/keyboard/controller input, text input/IME |
@@ -74,7 +101,7 @@ Log: `runtime/m72host.log`. The original game folder is only ever read; saves go
 | `assets/icon.png`, `icon.ico`, `src/platform/win32/m72host.rc.in` | app icon (window title bar via SDL; exe icon + version info "メギド７２" via the Windows resource; `tools/scripts/make_icon.py` builds the .ico) |
 | `src/media/movie.*` | movies (Android MoviePlayer): FFmpeg decode, SDL audio, frames drawn over the game, holds the game thread like Android's pause |
 | `third_party/{miniz,stb}` | miniz 3.1.2 (MIT), stb_truetype @ 6b5799b (public domain/MIT) |
-| `src/platform/{win32,posix}` | the only OS-specific code: address-space reserve/commit, exe dir, thread names |
+| `src/platform/{win32,posix}` | the only OS-specific code: address-space reserve/commit, exe dir, user data dir, Recycle Bin / Trash, console attach, thread names; `m72host.manifest` (themed dialogs, UTF-8 code page) |
 | `third_party/dynarmic` | azahar-emu/dynarmic @ `a466015` (+ bundled externals) |
 | `cmake/compat/m72_compat_std.h` | force-included std headers for third-party code on new toolchains |
 
@@ -193,4 +220,6 @@ stereo at the device rate); `--py patches/debug/trace_sound.py` logs the game's 
 720×1280 portrait), `--screenshot F:FILE`, `--type F:TEXT` (type into an open text box;
 `<enter>`/`<esc>`), `--click F:X:Y` (window-pixel click for the window UI), `--window WxH|fullscreen`,
 `--scale fit|native`, `--profile NAME`, `--background`, `--click F:X:Y`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
-folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`.
+folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`, `--game FILE` (the XAPK / an
+APK / their folder), `--data DIR` (the game data folder), `--slot ID` (skip the launcher),
+`--launcher-script "wait:N;tap:X:Y;key:back;shot:FILE"` (drive the launcher in tests).

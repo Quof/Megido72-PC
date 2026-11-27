@@ -488,4 +488,22 @@ void on_display_changed() {
     g_dirty = true;
 }
 
+app::Settings current() {
+    std::lock_guard lk(g_mu);
+    return g_s;
+}
+
+void remember_game_files(const std::string& package, const std::string& data) {
+    std::lock_guard lk(g_mu);
+    g_saved.game_package = g_s.game_package = g_session_start.game_package = package;
+    g_saved.game_data = g_s.game_data = g_session_start.game_data = data;
+    save_changes();
+}
+
+void game_started() {
+    std::lock_guard lk(g_mu);
+    g_running_render = g_s.render_scale;
+    g_dirty = true;
+}
+
 }  // namespace m72::ui::settings_menu

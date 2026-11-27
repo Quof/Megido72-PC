@@ -414,6 +414,79 @@ bool pump(const Handlers& h, int timeout_ms) {
     return true;
 }
 
+namespace {
+struct DialogState {
+    std::atomic<bool> done{false};
+    std::string result;
+};
+void SDLCALL dialog_done(void* user, const char* const* files, int) {
+    auto* st = static_cast<DialogState*>(user);
+    if (files && files[0]) st->result = files[0];
+    else if (!files) LOG_W("file dialog: %s", SDL_GetError());
+    st->done = true;
+}
+std::string run_dialog(SDL_FileDialogType type, const std::string& title, const SDL_DialogFileFilter* filters, int nfilters,
+                       const std::string& start_dir) {
+    DialogState st;
+    const SDL_PropertiesID p = SDL_CreateProperties();
+    if (g_win) SDL_SetPointerProperty(p, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, g_win);
+    if (filters) {
+        SDL_SetPointerProperty(p, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, const_cast<SDL_DialogFileFilter*>(filters));
+        SDL_SetNumberProperty(p, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, nfilters);
+    }
+    if (!start_dir.empty()) SDL_SetStringProperty(p, SDL_PROP_FILE_DIALOG_LOCATION_STRING, start_dir.c_str());
+    SDL_SetStringProperty(p, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
+    SDL_SetBooleanProperty(p, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, false);
+    SDL_ShowFileDialogWithProperties(type, dialog_done, &st, p);
+    while (!st.done) {   // the dialog runs on its own; keep this window responsive meanwhile
+        SDL_PumpEvents();
+        SDL_Delay(15);
+    }
+    SDL_DestroyProperties(p);
+    return st.result;
+}
+}  // namespace
+
+int message_box(const std::string& title, const std::string& text, const std::vector<std::string>& buttons, bool warning,
+                int enter_button) {
+    std::vector<SDL_MessageBoxButtonData> b;
+    for (std::size_t i = 0; i < buttons.size(); ++i) {
+        SDL_MessageBoxButtonData d{};
+        d.buttonID = static_cast<int>(i);
+        d.text = buttons[i].c_str();
+        if (static_cast<int>(i) == enter_button) d.flags |= SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
+        if (i + 1 == buttons.size() && buttons.size() > 1) d.flags |= SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
+        b.push_back(d);
+    }
+    SDL_MessageBoxData box{};
+    box.flags = (warning ? SDL_MESSAGEBOX_WARNING : SDL_MESSAGEBOX_INFORMATION) | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT;
+    box.window = g_win;
+    box.title = title.c_str();
+    box.message = text.c_str();
+    box.numbuttons = static_cast<int>(b.size());
+    box.buttons = b.data();
+    int id = -1;
+    if (!SDL_ShowMessageBox(&box, &id)) {
+        LOG_W("message box: %s", SDL_GetError());
+        return -1;
+    }
+    return id;
+}
+
+std::string pick_file(const std::string& title, const std::string& filter_name, const std::string& patterns,
+                      const std::string& start_dir) {
+    const SDL_DialogFileFilter f[] = {{filter_name.c_str(), patterns.c_str()}, {"All files", "*"}};
+    return run_dialog(SDL_FILEDIALOG_OPENFILE, title, f, 2, start_dir);
+}
+
+std::string pick_folder(const std::string& title, const std::string& start_dir) {
+    return run_dialog(SDL_FILEDIALOG_OPENFOLDER, title, nullptr, 0, start_dir);
+}
+
+void set_title(const std::string& title) {
+    if (g_win) SDL_SetWindowTitle(g_win, title.c_str());
+}
+
 void start_text_input(Rect game_rect) {
     if (!g_win) return;
     const Rect r = letterbox_window();

@@ -5,9 +5,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <ctime>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <string>
 
 namespace m72::platform {
@@ -37,6 +42,15 @@ std::string executable_dir() {
     return s.substr(0, s.find_last_of('/'));
 }
 
+void attach_parent_console() {}
+
+std::string user_data_dir() {
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    if (xdg && *xdg) return std::string(xdg) + "/megido72";
+    const char* home = std::getenv("HOME");
+    return home && *home ? std::string(home) + "/.local/share/megido72" : executable_dir();
+}
+
 std::int64_t now_ns() {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -63,6 +77,48 @@ StatInfo stat_utf8(const std::string& path) {
     si.size = static_cast<std::uint64_t>(st.st_size);
     si.mtime = st.st_mtime;
     return si;
+}
+
+// freedesktop.org Trash: $XDG_DATA_HOME/Trash/{files,info} (same file system only: a rename).
+bool move_to_trash(const std::string& path) {
+    namespace fs = std::filesystem;
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const char* home = std::getenv("HOME");
+    const std::string base = xdg && *xdg ? xdg : home && *home ? std::string(home) + "/.local/share" : "";
+    if (base.empty()) return false;
+    std::error_code ec;
+    const fs::path trash = fs::path(base) / "Trash";
+    fs::create_directories(trash / "files", ec);
+    fs::create_directories(trash / "info", ec);
+    const fs::path src = fs::absolute(path, ec);
+    const std::string name0 = src.filename().string();
+    std::string name = name0;
+    for (int i = 2; fs::exists(trash / "files" / name, ec) || fs::exists(trash / "info" / (name + ".trashinfo"), ec); ++i)
+        name = name0 + "." + std::to_string(i);
+    std::string enc;
+    for (unsigned char ch : src.string()) {
+        if (std::isalnum(ch) || std::strchr("/-_.~", ch)) enc += static_cast<char>(ch);
+        else {
+            char b[4];
+            std::snprintf(b, sizeof b, "%%%02X", ch);
+            enc += b;
+        }
+    }
+    char date[32];
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    std::strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S", &tm);
+    const fs::path info = trash / "info" / (name + ".trashinfo");
+    if (std::FILE* f = std::fopen(info.c_str(), "w")) {
+        std::fprintf(f, "[Trash Info]\nPath=%s\nDeletionDate=%s\n", enc.c_str(), date);
+        std::fclose(f);
+    } else {
+        return false;
+    }
+    fs::rename(src, trash / "files" / name, ec);
+    if (ec) fs::remove(info, ec);
+    return !ec;
 }
 
 void set_thread_name(const char* name) {

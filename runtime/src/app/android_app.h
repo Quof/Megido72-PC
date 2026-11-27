@@ -27,6 +27,11 @@ struct BootOptions {
     std::string default_background;         // built-in artwork
 };
 
+// Opens the game window with the display settings, the Settings menu and the background (main
+// thread). Done before the game starts so the setup and save-select screens can use it; run() opens
+// it itself when it is not open yet.
+bool open_window(const BootOptions& opt);
+
 // Returns the process exit code.
 int run(Runtime& rt, const BootOptions& opt);
 

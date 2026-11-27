@@ -80,29 +80,36 @@ void touch(int action, float x, float y) {
 void key(int keycode, bool down) { ndk::push_input({1, down ? 0 : 1, 0, 0, keycode}); }
 }  // namespace
 
+bool open_window(const BootOptions& opt) {
+    if (window::available()) return true;
+    window::WindowOptions wo;
+    wo.width = opt.display.window_w;
+    wo.height = opt.display.window_h;
+    wo.fullscreen = opt.display.fullscreen;
+    wo.native_scale = opt.display.native_scale;
+    wo.background = opt.background_window;
+    // window title: メギド７２ (Megido 72)
+    if (!window::create(kVirtualW, kVirtualH, "\xE3\x83\xA1\xE3\x82\xAE\xE3\x83\x89\xEF\xBC\x97\xEF\xBC\x92", wo)) {
+        LOG_E("could not open the game window");
+        return false;
+    }
+    ui::settings_menu::init(opt.settings_path, opt.display, opt.saved_display, opt.default_background);
+    gles::set_background(ui::settings_menu::background_path(opt.display.background));
+    return true;
+}
+
 int run(Runtime& r, const BootOptions& opt) {
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     if (opt.window) {
-        window::WindowOptions wo;
-        wo.width = opt.display.window_w;
-        wo.height = opt.display.window_h;
-        wo.fullscreen = opt.display.fullscreen;
-        wo.native_scale = opt.display.native_scale;
-        wo.background = opt.background_window;
-        // window title: メギド７２ (Megido 72)
-        if (!window::create(kVirtualW, kVirtualH, "\xE3\x83\xA1\xE3\x82\xAE\xE3\x83\x89\xEF\xBC\x97\xEF\xBC\x92", wo)) {
-            LOG_E("could not open the game window");
-            return 1;
-        }
+        if (!open_window(opt)) return 1;
+        ui::settings_menu::game_started();
         if (opt.display.render_scale <= 0) {
             // "Match window": the game draws at exactly the size it is shown (1:1, sharpest text).
             const window::Rect lr = window::letterbox_pixels();
             ndk::set_screen_size(std::max(360, static_cast<int>(lr.w)), std::max(640, static_cast<int>(lr.h)));
             LOG_I("render resolution %dx%d (matches the window)", ndk::screen_width(), ndk::screen_height());
         }
-        ui::settings_menu::init(opt.settings_path, opt.display, opt.saved_display, opt.default_background);
-        gles::set_background(ui::settings_menu::background_path(opt.display.background));
         framerate::set_display_refresh(window::refresh_rate());
         gles::set_frame_pacer(framerate::pace);
     }

@@ -37,6 +37,26 @@ std::string executable_dir() {
     return out;
 }
 
+void attach_parent_console() {
+    // Output already redirected (a file or pipe from the parent): keep it.
+    const HANDLE out = GetStdHandle(STD_ERROR_HANDLE);
+    if (out && out != INVALID_HANDLE_VALUE && GetFileType(out) != FILE_TYPE_UNKNOWN) return;
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;   // double-clicked: no console, no output
+    std::FILE* f = nullptr;
+    freopen_s(&f, "CONOUT$", "w", stdout);
+    freopen_s(&f, "CONOUT$", "w", stderr);
+}
+
+std::string user_data_dir() {
+    const wchar_t* app = _wgetenv(L"APPDATA");
+    if (!app || !*app) return executable_dir();
+    const std::wstring w = std::wstring(app) + L"\\Megido72";
+    const int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<std::size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+    return out;
+}
+
 std::int64_t now_ns() {
     static const std::int64_t freq = [] {
         LARGE_INTEGER f;
@@ -104,6 +124,18 @@ StatInfo stat_utf8(const std::string& path) {
     si.size = static_cast<std::uint64_t>(st.st_size);
     si.mtime = st.st_mtime;
     return si;
+}
+
+bool move_to_trash(const std::string& path) {
+    std::wstring w = widen(path);
+    for (auto& ch : w)
+        if (ch == L'/') ch = L'\\';
+    w.push_back(L'\0');   // the list ends with an extra NUL
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = w.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
 }
 
 void set_thread_name(const char* name) {

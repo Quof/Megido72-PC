@@ -17,6 +17,8 @@
 #    story-reader hub with no quest map. A fresh start in this launcher is no longer flagged, so it
 #    plays the original opening (including its "skip the tutorial?" choice) and continues to the
 #    quest map like the original game. Existing saves are not changed.
+# 3. Save-slot info. Whenever the game saves, the player's name and rank are written to a small file
+#    in the save area, which the launcher screen shows for that slot.
 import sys
 import __builtin__
 
@@ -123,10 +125,41 @@ def patch_user_data(mod):
             return True
         return orig_has_snapshot(self, *args, **kwargs)
 
+    orig_save = cls.save
+
+    def save(self, *args, **kwargs):
+        result = orig_save(self, *args, **kwargs)
+        write_slot_info(self)
+        return result
+
     cls.initialize = initialize
     cls.hasOfflineStartData = hasOfflineStartData
+    cls.save = save
     cls._m72_patched = True
     return True
+
+
+SLOT_INFO = '/data/user/0/com.dena.a12021245/files/m72_slot.txt'
+_slot_info = [None]
+
+
+def write_slot_info(user_data):
+    try:
+        name = user_data.getUserName()
+        if isinstance(name, unicode):
+            name = name.encode('utf-8')
+        name = str(name).replace('\n', ' ').replace('\r', ' ')
+        info = 'name=%s\nrank=%d\n' % (name, int(user_data.getUserRank()))
+        if info == _slot_info[0]:
+            return
+        f = open(SLOT_INFO, 'wb')
+        try:
+            f.write(info)
+        finally:
+            f.close()
+        _slot_info[0] = info
+    except Exception as e:
+        log('slot info: %r' % (e,))
 
 
 TARGETS = {'ui_manager': patch_ui_manager, 'user_data': patch_user_data}

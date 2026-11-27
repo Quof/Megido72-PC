@@ -671,6 +671,8 @@ void blit_game(GLint x0, GLint y0, GLint x1, GLint y1) {
     gl.BlitFramebuffer(0, 0, sw, sh, x0, y0, x1, y1, kColorBufferBit, one_to_one ? 0x2600 /*NEAREST*/ : kLinear);
 }
 
+void draw_cursor(const window::Rect& r, int ph);
+
 // Scale the virtual framebuffer into the window (letterboxed), draw overlays + controller cursor, swap.
 void present() {
     GLint rfb = 0, dfb = 0, sbox[4];
@@ -697,7 +699,21 @@ void present() {
     blit_game(x0, y0, x1, y1);
     draw_frame(r, pw, ph);
     draw_overlays(r, ph);
+    draw_cursor(r, ph);
+    for (auto& p : g_window_shots) save_window_capture(p);
+    g_window_shots.clear();
+    window::swap();
 
+    gl.BindFramebuffer(kReadFramebuffer, static_cast<GLuint>(rfb));
+    gl.BindFramebuffer(kDrawFramebuffer, static_cast<GLuint>(dfb));
+    gl.Scissor(sbox[0], sbox[1], sbox[2], sbox[3]);
+    gl.ClearColor(cc[0], cc[1], cc[2], cc[3]);
+    gl.ColorMask(cm[0], cm[1], cm[2], cm[3]);
+    if (scissor) gl.Enable(kScissorTest);
+}
+
+// The controller's virtual cursor (a crosshair of scissored clears: no shaders, no extra GL state).
+void draw_cursor(const window::Rect& r, int ph) {
     float cx, cy;
     bool pressed;
     if (window::controller_cursor(&cx, &cy, &pressed)) {
@@ -718,16 +734,6 @@ void present() {
         box(px - th / 2, py - arm, th, 2 * arm, 1, g, pressed ? 0.2f : 1.0f);
         gl.Disable(kScissorTest);
     }
-    for (auto& p : g_window_shots) save_window_capture(p);
-    g_window_shots.clear();
-    window::swap();
-
-    gl.BindFramebuffer(kReadFramebuffer, static_cast<GLuint>(rfb));
-    gl.BindFramebuffer(kDrawFramebuffer, static_cast<GLuint>(dfb));
-    gl.Scissor(sbox[0], sbox[1], sbox[2], sbox[3]);
-    gl.ClearColor(cc[0], cc[1], cc[2], cc[3]);
-    gl.ColorMask(cm[0], cm[1], cm[2], cm[3]);
-    if (scissor) gl.Enable(kScissorTest);
 }
 }  // namespace
 
@@ -789,6 +795,34 @@ bool set_background(const std::string& path) {
 bool on_gl_thread() { return g_real && t_current; }
 void set_frame_pacer(void (*fn)()) { g_pacer = fn; }
 void set_msaa(int samples) { g_msaa_req = samples; }
+void present_host(const std::string& capture_png) {
+    if (!window::available() || g_real) return;   // once the game runs, its render thread owns the context
+    if (!window::make_current(true)) return;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = load_gl();
+        // as for the game: no linear->sRGB conversion when writing to the window
+        const char* ext = loaded ? reinterpret_cast<const char*>(gl.GetString(0x1F03)) : nullptr;
+        if (ext && (std::strstr(ext, "sRGB_write_control") || std::strstr(ext, "framebuffer_sRGB"))) gl.Disable(0x8DB9);
+    }
+    if (loaded) {
+        int pw = 0, ph = 0;
+        window::drawable_size(&pw, &ph);
+        const window::Rect r = window::letterbox_pixels();
+        gl.BindFramebuffer(kFramebuffer, 0);
+        gl.Disable(kScissorTest);
+        gl.ColorMask(1, 1, 1, 1);
+        gl.ClearColor(0, 0, 0, 1);
+        gl.Clear(kColorBufferBit);
+        draw_background(pw, ph);
+        draw_frame(r, pw, ph);
+        draw_overlays(r, ph);
+        draw_cursor(r, ph);
+        if (!capture_png.empty()) save_window_capture(capture_png);
+        window::swap();
+    }
+    window::make_current(false);
+}
 void present_now() {
     if (!on_gl_thread()) return;
     const std::uint64_t f = ++g_frames;   // keeps scripted input/screenshots moving while the game is held

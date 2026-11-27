@@ -4,6 +4,7 @@
 // current when it calls eglMakeCurrent and presents from eglSwapBuffers.
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace m72::window {
 
@@ -63,6 +64,16 @@ struct Handlers {
 };
 // Process pending events, waiting at most `timeout_ms`. Returns false once the user closed the window.
 bool pump(const Handlers& h, int timeout_ms);
+
+// Dialogs (main thread; parented to the window once it exists). message_box returns the index of the
+// chosen button (Enter = buttons[enter_button], Esc = the last one) or -1. The pickers return "" when
+// cancelled; patterns: "xapk;apk" (extensions, no dots).
+int message_box(const std::string& title, const std::string& text, const std::vector<std::string>& buttons,
+                bool warning = false, int enter_button = 0);
+std::string pick_file(const std::string& title, const std::string& filter_name, const std::string& patterns,
+                      const std::string& start_dir);
+std::string pick_folder(const std::string& title, const std::string& start_dir);
+void set_title(const std::string& title);
 
 // Keyboard/IME text entry (main thread). `game_rect` places the IME candidate window.
 void start_text_input(Rect game_rect);

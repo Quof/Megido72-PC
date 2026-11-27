@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <mutex>
 
+#include "platform/platform.h"
+
 namespace m72 {
 
 static std::mutex g_log_mutex;
@@ -14,7 +16,7 @@ static const auto g_t0 = std::chrono::steady_clock::now();
 void log_open(const char* path) {
     std::lock_guard lk(g_log_mutex);
     if (g_log) fclose(g_log);
-    g_log = fopen(path, "w");
+    g_log = platform::fopen_utf8(path, "w");   // UTF-8 path (any folder name)
 }
 
 void log_close() {
@@ -33,7 +35,7 @@ void vlogf(LogLevel level, const char* fmt, va_list ap) {
     std::lock_guard lk(g_log_mutex);
     if (g_log) {
         fprintf(g_log, "[%9.3f %s] %s\n", t, tags[static_cast<int>(level)], buf);
-        if (level >= LogLevel::Warn) fflush(g_log);
+        if (level >= LogLevel::Info) fflush(g_log);
     }
     if (level >= LogLevel::Warn || (g_echo && level == LogLevel::Info) || !g_log)
         fprintf(stderr, "[%9.3f %s] %s\n", t, tags[static_cast<int>(level)], buf);
