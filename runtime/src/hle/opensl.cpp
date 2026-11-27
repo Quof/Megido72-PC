@@ -82,6 +82,7 @@ struct Player {
     bool mute = false;
     std::int16_t rate_permille = 1000;
     std::uint64_t played_bytes = 0;    // for GetPosition
+    std::uint64_t gen = 0;             // bumped by Clear / stop: callbacks collected before are dropped
 };
 
 struct Object {
@@ -197,12 +198,15 @@ void set_state(Player& p, std::uint32_t st) {
 }
 
 // Retires finished buffers and runs the game's buffer-queue callbacks (Android's audio thread does
-// the same). Callbacks run without g_mu held: they usually Enqueue the next buffer.
+// the same). Callbacks run without g_mu held (they usually Enqueue the next buffer), but with g_cb_mu:
+// like OpenSL, no callback runs for a buffer the game has cleared or a player it stopped or
+// destroyed - the game decodes its next Ogg chunk inside the callback, with no lock of its own, and
+// frees the decoder right after stopping a stream.
 void callback_thread() {
     attach_guest_thread("OpenSL callbacks", 1 << 20);
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
-        struct Call { gaddr cb, caller, ctx; std::weak_ptr<Player> p; };
+        struct Call { gaddr cb, caller, ctx; std::weak_ptr<Player> p; std::uint64_t gen; };
         std::vector<Call> calls;
         {
             std::lock_guard lk(g_mu);
@@ -214,14 +218,18 @@ void callback_thread() {
                 while (!p.pending.empty() && p.pending.front() <= c) {
                     p.pending.pop_front();
                     ++p.play_index;
-                    if (p.cb) calls.push_back({p.cb, p.bq_cell, p.cb_ctx, o->player});
+                    if (p.cb) calls.push_back({p.cb, p.bq_cell, p.cb_ctx, o->player, p.gen});
                 }
             }
         }
         if (calls.empty()) continue;
         std::lock_guard cb_lk(g_cb_mu);
         for (auto& c : calls) {
-            if (c.p.expired()) continue;   // destroyed meanwhile
+            {
+                std::lock_guard lk(g_mu);
+                auto p = c.p.lock();
+                if (!p || p->gen != c.gen) continue;   // destroyed, cleared or stopped meanwhile
+            }
             guest_call(c.cb, {c.caller, c.ctx});
         }
     }
@@ -256,10 +264,12 @@ void bq_enqueue(CallCtx& c) {
     c.ret(0);
 }
 void bq_clear(CallCtx& c) {
+    std::lock_guard cb_lk(g_cb_mu);   // a callback in progress finishes first
     std::lock_guard lk(g_mu);
     if (auto p = player_of(c.x(0))) {
         if (p->stream) SDL_ClearAudioStream(p->stream);
         p->pending.clear();
+        ++p->gen;
         p->put = p->consumed_base = 0;
         p->play_since = steady::now();
     }
@@ -370,10 +380,13 @@ HLE_NAMED(sl_eng_CreateAudioPlayer, "SL::SL_IID_ENGINE::CreateAudioPlayer") {
 
 // ---- play
 HLE_NAMED(sl_play_SetPlayState, "SL::SL_IID_PLAY::SetPlayState") {
+    std::lock_guard cb_lk(g_cb_mu);
     std::lock_guard lk(g_mu);
     if (auto p = player_of(c.x(0))) {
-        if (g_trace) LOG_I("SL player %d: state %llu", p->id, (unsigned long long)c.x(1));
-        set_state(*p, static_cast<std::uint32_t>(c.x(1)));
+        const auto st = static_cast<std::uint32_t>(c.x(1));
+        if (g_trace) LOG_I("SL player %d: state %u", p->id, st);
+        if (st != kPlaying) ++p->gen;
+        set_state(*p, st);
     }
     c.ret(0);
 }

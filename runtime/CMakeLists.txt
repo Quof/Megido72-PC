@@ -75,6 +75,7 @@ add_executable(m72host
     src/app/game_patches.cpp
     src/app/frame_rate.cpp
     src/ui/edit_box.cpp
+    src/ui/toast.cpp
     src/ui/settings_menu.cpp
     src/app/settings.cpp
     src/media/movie.cpp

@@ -48,6 +48,7 @@ static void usage() {
         "usage: m72host [options]\n"
         "  --stage init|boot     init: static constructors only; boot: run the game (default)\n"
         "  --headless            no window (GL stubs) - for tests\n"
+        "  --background          open the window behind other windows without taking focus (tests)\n"
         "  --frames N            stop after N rendered frames\n"
         "  --seconds S           stop after S seconds (window mode: default = until closed)\n"
         "  --taps F:X:Y,...      inject a tap at game coordinates (X,Y) on frame F (720x1280 portrait)\n"
@@ -57,14 +58,15 @@ static void usage() {
         "  --scale fit|native    game picture: fill the window height, or 720x1280 at 1:1 when it fits\n"
         "  --fps 30|60|120|display   frame rate (default 60)\n"
         "  --msaa 0|2|4|8        multisample anti-aliasing (default 4)\n"
-        "  --render-scale S      match (default: draw at the on-screen size) or 720x1280 x S (1, 1.5, 2, 3)\n"
+        "  --render-scale S      720x1280 x S (1, 1.5, 2, 3; default 3) or match (draw at the on-screen size)\n"
         "  --new-game            new game from the prologue (own save profile; imported save untouched)\n"
         "  --fresh-save          wipe the current profile's save folder first\n"
+        "  --profile NAME        save profile runtime/save/NAME instead (e.g. a throwaway one for testing)\n"
         "  --root DIR            project folder (auto-detected)\n"
         "  --trace-imports       log every host call (very slow)\n"
         "  --py FILE             also run this Python 2.7 file inside the game (debugging)\n"
         "  --log FILE            log file (default runtime/m72host.log)\n"
-        "controls: F1 = Display menu, F11 = fullscreen, mouse = touch, right click / Esc = Back; controller: stick/D-pad = cursor, A = tap,\n"
+        "controls: F1 = Settings menu, F11 = fullscreen, mouse = touch, right click / Esc = Back; controller: stick/D-pad = cursor, A = tap,\n"
         "          B = Back, right stick = swipe");
 }
 
@@ -73,6 +75,7 @@ int main(int argc, char** argv) {
     opt.stage = "boot";
     app::BootOptions boot;
     bool fresh = false, new_game = false;
+    std::string profile;   // save profile name (default: continue / newgame)
     std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa;
     const std::vector<std::string> args = platform::utf8_args(argc, argv);
     const int nargs = static_cast<int>(args.size());
@@ -87,7 +90,9 @@ int main(int argc, char** argv) {
         else if (a == "--seconds") boot.stop_after_seconds = std::stod(next());
         else if (a == "--fresh-save") fresh = true;
         else if (a == "--new-game") new_game = true;
+        else if (a == "--profile") profile = next();
         else if (a == "--headless") boot.window = false;
+        else if (a == "--background") boot.background_window = true;
         else if (a == "--window") cli_window = next();
         else if (a == "--scale") cli_scale = next();
         else if (a == "--fps") cli_fps = next();
@@ -143,11 +148,12 @@ int main(int argc, char** argv) {
     opt.lib_dir = opt.root + "/work/apk2/lib/arm64-v8a";
     opt.game_files = opt.root + "/com.dena.a12021245/files";
     // Save profiles: "continue" builds on the imported save; "newgame" hides it and starts the prologue.
-    opt.save_dir = opt.root + "/runtime/save/" + (new_game ? "newgame" : "continue");
+    opt.save_dir = opt.root + "/runtime/save/" + (!profile.empty() ? profile : new_game ? "newgame" : "continue");
     if (opt.log_path.empty()) opt.log_path = opt.root + "/runtime/m72host.log";
     // Display settings (the in-window Display menu saves them; the command line overrides them).
     boot.settings_path = opt.root + "/runtime/settings.ini";
     boot.display = app::load_settings(boot.settings_path);
+    boot.saved_display = boot.display;   // command-line overrides below are for this session only
     boot.default_background = platform::executable_dir() + "/assets/background.jpg";
     if (cli_window == "fullscreen") boot.display.fullscreen = true;
     else if (int w = 0, h = 0; std::sscanf(cli_window.c_str(), "%dx%d", &w, &h) == 2) {

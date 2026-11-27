@@ -59,6 +59,7 @@ float g_px = 0, g_py = 0, g_pwid = 0, g_phgt = 0;             // panel
 std::vector<std::pair<float, float>> g_tab_x;                  // tab hit ranges (panel-relative)
 float g_tab_y0 = 0, g_tab_y1 = 0;
 struct HitRow { float y0, y1; Row row; std::vector<std::pair<float, float>> seg_x; };
+app::Settings g_saved;        // settings.ini contents (no command-line overrides)
 float g_running_render = 0;   // render scale this session started with (changes apply on restart)
 std::vector<HitRow> g_hits;
 
@@ -318,6 +319,27 @@ void render_locked() {
     else render_button();
 }
 
+// Writes settings.ini: the file's values, with every field the player has changed this session.
+app::Settings g_session_start;
+void save_changes() {
+    app::Settings out = g_saved;
+    const app::Settings& b = g_session_start;
+    if (g_s.window_w != b.window_w || g_s.window_h != b.window_h) {
+        out.window_w = g_s.window_w;
+        out.window_h = g_s.window_h;
+    }
+    if (g_s.fullscreen != b.fullscreen) out.fullscreen = g_s.fullscreen;
+    if (g_s.native_scale != b.native_scale) out.native_scale = g_s.native_scale;
+    if (g_s.background != b.background) out.background = g_s.background;
+    if (g_s.volume != b.volume) out.volume = g_s.volume;
+    if (g_s.mute != b.mute) out.mute = g_s.mute;
+    if (g_s.cursor_speed != b.cursor_speed) out.cursor_speed = g_s.cursor_speed;
+    if (g_s.msaa != b.msaa) out.msaa = g_s.msaa;
+    if (g_s.fps != b.fps) out.fps = g_s.fps;
+    if (g_s.render_scale != b.render_scale) out.render_scale = g_s.render_scale;
+    app::save_settings(g_path, out);
+}
+
 void apply_volume() { audio::set_master_volume(g_s.mute ? 0.0f : static_cast<float>(g_s.volume) / 100.0f); }
 
 void apply_locked(const Row& r, float rel_x, int seg) {
@@ -378,15 +400,18 @@ void apply_locked(const Row& r, float rel_x, int seg) {
     default:
         return;
     }
-    app::save_settings(g_path, g_s);
+    save_changes();
     g_dirty = true;
 }
 }  // namespace
 
-void init(const std::string& settings_path, const app::Settings& s, const std::string& default_background) {
+void init(const std::string& settings_path, const app::Settings& s, const app::Settings& saved,
+          const std::string& default_background) {
     std::lock_guard lk(g_mu);
     g_path = settings_path;
     g_s = s;
+    g_saved = saved;
+    g_session_start = s;
     g_default_bg = default_background;
     g_s.cursor_speed = std::clamp(g_s.cursor_speed, 0, 2);
     g_running_render = s.render_scale;
@@ -459,7 +484,7 @@ void toggle() {
 void on_display_changed() {
     std::lock_guard lk(g_mu);
     g_s.fullscreen = window::fullscreen();
-    app::save_settings(g_path, g_s);
+    save_changes();
     g_dirty = true;
 }
 

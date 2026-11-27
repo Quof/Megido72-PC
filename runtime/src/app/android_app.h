@@ -20,12 +20,20 @@ struct BootOptions {
     std::vector<std::pair<std::uint64_t, std::string>> screenshots;   // frame -> PNG path
     std::vector<std::pair<std::uint64_t, std::string>> typing;        // frame -> text ("<enter>", "<esc>")
     std::vector<Tap> clicks;                // window-UI clicks (window pixels), for testing the frame UI
-    Settings display;                // window size, fullscreen, scaling, background
+    Settings display;                // in effect this session (settings.ini + command-line overrides)
+    Settings saved_display;          // what settings.ini holds (the menu saves only what the player changes)
+    bool background_window = false;         // --background: open behind other windows (testing)
     std::string settings_path;              // where the Display menu saves them
     std::string default_background;         // built-in artwork
 };
 
 // Returns the process exit code.
 int run(Runtime& rt, const BootOptions& opt);
+
+// Requests from the game (any thread), handled by the main loop: quit (Android: finish()), quit after
+// asking the player (Android: AppFinishDialog), minimize (Android: moveTaskToBack).
+void request_quit();
+void request_quit_confirm();
+void request_minimize();
 
 }  // namespace m72::app

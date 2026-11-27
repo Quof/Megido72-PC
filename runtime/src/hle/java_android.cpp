@@ -2,12 +2,17 @@
 // Values mirror what the explorer validated (explorer/hle_android.py).
 #include "hle/java_android.h"
 
+#include <SDL3/SDL_misc.h>
+#include <SDL3/SDL_error.h>
+
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -16,9 +21,16 @@
 #include "core/log.h"
 #include "hle/android_ndk.h"
 #include "hle/apk.h"
+#include "hle/egl_gles.h"
 #include "hle/jni.h"
 #include "media/movie.h"
+#include "app/android_app.h"
+#include "hle/vfs.h"
 #include "ui/edit_box.h"
+#include "ui/toast.h"
+
+#include <filesystem>
+#include <fstream>
 
 namespace m72::java {
 
@@ -262,6 +274,57 @@ std::vector<float> draw_text(std::vector<std::uint8_t>& rgba, int w, int h, floa
 }
 
 namespace {
+// SharedPreferences: "key\tvalue" lines (tabs/newlines escaped) in the save area.
+std::mutex g_prefs_mu;
+std::unordered_map<std::string, std::string> g_prefs;
+bool g_prefs_loaded = false;
+std::string prefs_path() { return vfs::instance().resolve("/data/user/0/com.dena.a12021245/shared_prefs/m72_prefs.txt", true); }
+std::string esc(const std::string& s, bool back) {
+    std::string o;
+    if (!back) {
+        for (char ch : s) o += ch == '\\' ? "\\\\" : ch == '\t' ? "\\t" : ch == '\n' ? "\\n" : std::string(1, ch);
+    } else {
+        for (std::size_t i = 0; i < s.size(); ++i)
+            if (s[i] == '\\' && i + 1 < s.size()) {
+                const char n = s[++i];
+                o += n == 't' ? '\t' : n == 'n' ? '\n' : n;
+            } else o += s[i];
+    }
+    return o;
+}
+void prefs_load() {
+    if (g_prefs_loaded) return;
+    g_prefs_loaded = true;
+    std::ifstream in(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(prefs_path().data()), prefs_path().size())));
+    for (std::string line; std::getline(in, line);) {
+        const auto t = line.find('\t');
+        if (t != std::string::npos) g_prefs[esc(line.substr(0, t), true)] = esc(line.substr(t + 1), true);
+    }
+}
+void prefs_store() {
+    std::ofstream out(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(prefs_path().data()), prefs_path().size())));
+    for (auto& [k, v] : g_prefs) out << esc(k, false) << '\t' << esc(v, false) << '\n';
+}
+std::string prefs_get(const std::string& k) {
+    std::lock_guard lk(g_prefs_mu);
+    prefs_load();
+    auto it = g_prefs.find(k);
+    return it == g_prefs.end() ? std::string() : it->second;
+}
+void prefs_set(const std::string& k, const std::string& v, bool del) {
+    std::lock_guard lk(g_prefs_mu);
+    prefs_load();
+    if (del) g_prefs.erase(k);
+    else g_prefs[k] = v;
+    prefs_store();
+}
+void prefs_clear() {
+    std::lock_guard lk(g_prefs_mu);
+    g_prefs.clear();
+    g_prefs_loaded = true;
+    prefs_store();
+}
+
 Value char2bitmap_w(Object*, std::vector<Value>& a) {
     Font* f = font(arg_str(a, 2));
     const int px = a.size() > 1 ? static_cast<int>(a[1].i) : 16;
@@ -295,6 +358,85 @@ void install(const AppInfo& info) {
     register_java(act + ".IsOtherAudioPlaying", [](Object*, auto&) { return Value::I(0); });
     register_java(act + ".getMyVersion", [](Object*, auto&) { return S(g_app.version_name); });
     register_java(act + ".getMyVersionCode", [](Object*, auto&) { return S(std::to_string(g_app.version_code)); });
+    // Web views (help pages, terms): logged for now.
+    for (const char* n : {"ShowWebView", "OpenWebViewPopup", "OpenHTMLWebViewPopup"})
+        register_java(act + "." + n, [n](Object*, std::vector<Value>& a) {
+            std::string args;
+            for (std::size_t i = 0; i < a.size(); ++i)
+                args += (i ? ", " : "") + (a[i].obj ? "\"" + a[i].obj->str.substr(0, 300) + "\"" : std::to_string(a[i].i));
+            LOG_W("web view %s(%s) - not implemented yet", n, args.c_str());
+            return Value{};
+        });
+    // ---- app control, toasts
+    register_java(act + ".appclose", [](Object*, auto&) { app::request_quit(); return Value{}; });
+    register_java(act + ".appcloseconfirm", [](Object*, auto&) { app::request_quit_confirm(); return Value{}; });
+    register_java(act + ".appsleep", [](Object*, auto&) { app::request_minimize(); return Value{}; });
+    register_java(act + ".LocalNotifShow", [](Object*, std::vector<Value>& a) {
+        ui::toast::show(arg_str(a, 0), a.size() > 1 ? static_cast<int>(a[1].i) : 3);
+        return Value{};
+    });
+    register_java(act + ".getDeviceOSVer", [](Object*, auto&) { return S("9"); });
+    register_java(act + ".getProxyHost", [](Object*, auto&) { return S(""); });
+    // Phone-only or online-only services: nothing to do on a PC (push notifications, vibration,
+    // Google Play Games, analytics/ads SDKs, Bluetooth multiplayer, store review, walkthrough button,
+    // screen-always-on).
+    for (const char* n : {"SetScreenAlwaysON", "KouryakuButtonShow", "Vibrate", "LocalNotifAdd", "LocalNotifDel",
+                          "gcSendScore", "gcShowAchievementUI", "gcShowScoresUI", "gcSignIn", "gcSignOut", "gcState",
+                          "gcStepAchievement", "gcUnlockAchievement", "adjustsdk_sendevent", "adjustsdk_sendkakin",
+                          "adjustsdk_setplayerid", "smartbeat_setuserid", "sakashoad_init", "openAppReview", "getProxyPort",
+                          "p2pEnableBT", "p2pFinish", "p2pGetBTState", "p2pGetConnectedPeers", "p2pGetFoundPeers",
+                          "p2pInvite", "p2pReceive", "p2pSend", "p2pSetBrowser", "p2pSetSearchable", "p2pSetup"})
+        register_java(act + "." + n, [](Object*, auto&) { return Value::I(0); });
+
+    // ---- SharedPreferences (file-backed in the save area)
+    register_java("local/mediav/SharedPref.Get", [](Object*, std::vector<Value>& a) { return S(prefs_get(arg_str(a, 1))); });
+    register_java("local/mediav/SharedPref.Save", [](Object*, std::vector<Value>& a) {
+        prefs_set(arg_str(a, 1), arg_str(a, 2), false);
+        return Value{};
+    });
+    register_java("local/mediav/SharedPref.Del", [](Object*, std::vector<Value>& a) {
+        prefs_set(arg_str(a, 1), "", true);
+        return Value{};
+    });
+    register_java("local/mediav/SharedPref.DelAll", [](Object*, auto&) {
+        prefs_clear();
+        return Value{};
+    });
+    register_java(st + ".GetFreeSpace", [](Object*, auto&) {
+        std::error_code ec;
+        const auto sp = std::filesystem::space(".", ec);
+        return Value::I(ec ? (64ll << 30) : static_cast<std::int64_t>(sp.available));
+    });
+
+    // The game's crash reporter (Crittercism): its error reports end up in our log.
+    register_java(act + ".crittercism_sendError", [](Object*, std::vector<Value>& a) {
+        LOG_E("game error report: %s | %s | %s", arg_str(a, 0).c_str(), arg_str(a, 1).c_str(), arg_str(a, 2).c_str());
+        return Value{};
+    });
+    // Links open in the PC's browser. "m72://shot/NAME" (debug scripts) saves a screenshot instead.
+    register_java(act + ".openURL", [](Object*, std::vector<Value>& a) {
+        const std::string url = arg_str(a, 0);
+        if (url.rfind("m72://shot/", 0) == 0) {
+            gles::request_screenshot(gles::frames_swapped() + 1, "shots/" + url.substr(11) + ".png");
+        } else if (url.rfind("m72://tap/", 0) == 0) {   // debug scripts: tap at design coordinates X/Y
+            float x = 0, y = 0;
+            if (std::sscanf(url.c_str() + 10, "%f/%f", &x, &y) == 2) {
+                const float sx = static_cast<float>(ndk::screen_width()) / 720.0f, sy = static_cast<float>(ndk::screen_height()) / 1280.0f;
+                std::thread([x, y, sx, sy] {
+                    ndk::push_input({2, 0, x * sx, y * sy, 0});
+                    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                    ndk::push_input({2, 1, x * sx, y * sy, 0});
+                }).detach();
+                LOG_I("debug tap at (%.0f, %.0f)", x, y);
+            }
+        } else if (std::getenv("M72_NO_URL")) {
+            LOG_I("openURL %s (not opened: M72_NO_URL)", url.c_str());
+        } else {
+            LOG_I("openURL %s", url.c_str());
+            if (!SDL_OpenURL(url.c_str())) LOG_W("could not open %s: %s", url.c_str(), SDL_GetError());
+        }
+        return Value{};
+    });
     for (const char* n : {"GetPickerText", "GetTextBoxText", "WebViewPopupGetURL", "getAppOpenUrlQuery"})
         register_java(act + "." + n, [](Object*, auto&) { return S(""); });
 

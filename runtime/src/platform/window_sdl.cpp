@@ -1,6 +1,11 @@
 #include "platform/window.h"
 
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -136,7 +141,14 @@ bool create(int game_w, int game_h, const char* title, const WindowOptions& o) {
     LOG_I("display %dx%d (scale %.2f)", db.w, db.h, SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(g_win)));
     size_window(o.width, o.height);
     if (o.fullscreen) SDL_SetWindowFullscreen(g_win, true);
+    if (o.background) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     SDL_ShowWindow(g_win);
+#ifdef _WIN32
+    if (o.background) {   // below everything else, never activated (keeps rendering for screenshots)
+        if (void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))
+            SetWindowPos(static_cast<HWND>(hwnd), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+#endif
     SDL_SyncWindow(g_win);   // final size known now (the "match" render resolution depends on it)
     int ww = 0, wh = 0;
     SDL_GetWindowSizeInPixels(g_win, &ww, &wh);
@@ -203,6 +215,9 @@ void set_fullscreen(bool on) {
 }
 bool fullscreen() { return g_win && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN) != 0; }
 void set_native_scale(bool on) { g_native = on; }
+void minimize() {
+    if (g_win) SDL_MinimizeWindow(g_win);
+}
 void set_cursor_speed(float v) { g_cursor_speed = v; }
 bool native_scale() { return g_native; }
 

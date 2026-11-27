@@ -18,7 +18,7 @@ struct OverlayImage {
     bool backdrop = false;                  // first fill the whole game area with black
     bool screen = false;                    // x/y/dw/dh are window pixels (top-left), not game space
 };
-enum OverlayLayer { kLayerMovie = 0, kLayerMovieSkip, kLayerEditBox, kLayerMenu, kOverlayLayers };
+enum OverlayLayer { kLayerMovie = 0, kLayerMovieSkip, kLayerEditBox, kLayerToast, kLayerMenu, kOverlayLayers };
 void set_overlay(int layer, const OverlayImage& img);
 void clear_overlay(int layer);
 // Window background around the game: "black"/"" = none, otherwise an image file (PNG/JPG), drawn

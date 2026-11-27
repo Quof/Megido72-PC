@@ -10,7 +10,10 @@ namespace m72::ui::settings_menu {
 
 // Applies the saved settings (volume, cursor speed, background) and remembers where to save them.
 // default_background: the built-in artwork (used when the setting is "default").
-void init(const std::string& settings_path, const app::Settings& s, const std::string& default_background);
+// `effective`: settings in use (incl. command-line overrides); `saved`: settings.ini as loaded. Only
+// what the player changes in the menu is written back.
+void init(const std::string& settings_path, const app::Settings& effective, const app::Settings& saved,
+          const std::string& default_background);
 // Resolves a background setting to an image path ("" = black).
 std::string background_path(const std::string& setting);
 

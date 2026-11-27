@@ -123,6 +123,25 @@ memory (via an `__import__` hook); no game file is changed.
   flagged offline-only: they play the original opening (with its "skip the tutorial?" choice) and
   continue to the quest map. Existing saves are not changed.
 
+### Gameplay sweep (testing)
+`patches/debug/sweep.py` visits destinations one by one from inside the game (scene changes, then
+optional taps), screenshots each and logs Python errors (the game's own crash reports are logged as
+`game error report`). Use a throwaway profile and a background window:
+```powershell
+build-win\m72host.exe --background --profile sweep --fresh-save --py patches/debug/sweep.py
+build-win\m72host.exe --background --profile sweep --fresh-save --py patches/debug/sweep_plan_ui.py --py patches/debug/sweep.py
+```
+Debug URLs for scripts (through the game's `openURL`): `m72://shot/NAME` saves `shots/NAME.png`,
+`m72://tap/X/Y` taps at design coordinates. `tools/scripts/jni_coverage.py` lists Java methods the
+native code can call that the runtime does not implement.
+
+Sweep results (2026-11-27, on the imported save at quest 1-3): every scene the game reaches by
+scene change loads and renders (base camp, quest categories 1–6, system menu, character list,
+colosseum, tour, story reader, episodes); system-menu pages (terms list, options, profile,
+costume) and the quest map's upgrade/party screens work. Missing: **web views** (help, terms pages,
+character cards, event help - HTML from the asset pack's `html_*.zip`). Not reachable on that save
+(tutorial/progress locks): summon, shop, regular quest battles, events.
+
 Debugging: `--py FILE` runs an extra script right after the patches, e.g.
 `--py patches/debug/trace_scenes.py` logs which scene line the game waits on (and its state
 variables) plus failing `network.*` calls; `patches/debug/jump_first_start.py` jumps a new game's
@@ -173,5 +192,5 @@ stereo at the device rate); `--py patches/debug/trace_sound.py` logs the game's 
 `--stage init|boot`, `--headless`, `--frames N`, `--seconds S`, `--taps F:X:Y,...` (screen is
 720×1280 portrait), `--screenshot F:FILE`, `--type F:TEXT` (type into an open text box;
 `<enter>`/`<esc>`), `--click F:X:Y` (window-pixel click for the window UI), `--window WxH|fullscreen`,
-`--scale fit|native`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
+`--scale fit|native`, `--profile NAME`, `--background`, `--click F:X:Y`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
 folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`.

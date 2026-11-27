@@ -2,6 +2,7 @@
 #include "app/frame_rate.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <vector>
 
@@ -15,6 +16,9 @@
 #include "media/movie.h"
 #include "platform/window.h"
 #include "ui/settings_menu.h"
+#include "ui/toast.h"
+
+#include <SDL3/SDL_messagebox.h>
 #include "ui/edit_box.h"
 
 namespace m72::app {
@@ -51,6 +55,24 @@ void callback(Runtime& r, gaddr act, int slot, std::initializer_list<std::uint64
 
 // Host-side coordinates are the game's design space (720x1280); the game's screen may be larger.
 constexpr int kVirtualW = 720, kVirtualH = 1280;
+std::atomic<bool> g_req_quit{false}, g_req_confirm{false}, g_req_minimize{false};
+
+// "Quit the game?" like the phone's AppFinishDialog. True = quit.
+bool confirm_quit() {
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "\xE3\x82\xAD\xE3\x83\xA3\xE3\x83\xB3\xE3\x82\xBB\xE3\x83\xAB"},   // キャンセル
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "\xE7\xB5\x82\xE4\xBA\x86\xE3\x81\x99\xE3\x82\x8B"},             // 終了する
+    };
+    SDL_MessageBoxData box{};
+    box.flags = SDL_MESSAGEBOX_INFORMATION;
+    box.title = "\xE3\x83\xA1\xE3\x82\xAE\xE3\x83\x89\xEF\xBC\x97\xEF\xBC\x92";                     // メギド７２
+    box.message = "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0\xE3\x82\x92\xE7\xB5\x82\xE4\xBA\x86\xE3\x81\x97\xE3\x81\xBE\xE3\x81\x99\xE3\x81\x8B\xEF\xBC\x9F";   // ゲームを終了しますか？
+    box.numbuttons = 2;
+    box.buttons = buttons;
+    int id = 0;
+    return SDL_ShowMessageBox(&box, &id) && id == 1;
+}
+
 void touch(int action, float x, float y) {
     const float sx = static_cast<float>(ndk::screen_width()) / kVirtualW, sy = static_cast<float>(ndk::screen_height()) / kVirtualH;
     ndk::push_input({2, action, x * sx, y * sy, 0});
@@ -67,6 +89,7 @@ int run(Runtime& r, const BootOptions& opt) {
         wo.height = opt.display.window_h;
         wo.fullscreen = opt.display.fullscreen;
         wo.native_scale = opt.display.native_scale;
+        wo.background = opt.background_window;
         // window title: メギド７２ (Megido 72)
         if (!window::create(kVirtualW, kVirtualH, "\xE3\x83\xA1\xE3\x82\xAE\xE3\x83\x89\xEF\xBC\x97\xEF\xBC\x92", wo)) {
             LOG_E("could not open the game window");
@@ -78,7 +101,7 @@ int run(Runtime& r, const BootOptions& opt) {
             ndk::set_screen_size(std::max(360, static_cast<int>(lr.w)), std::max(640, static_cast<int>(lr.h)));
             LOG_I("render resolution %dx%d (matches the window)", ndk::screen_width(), ndk::screen_height());
         }
-        ui::settings_menu::init(opt.settings_path, opt.display, opt.default_background);
+        ui::settings_menu::init(opt.settings_path, opt.display, opt.saved_display, opt.default_background);
         gles::set_background(ui::settings_menu::background_path(opt.display.background));
         framerate::set_display_refresh(window::refresh_rate());
         gles::set_frame_pacer(framerate::pace);
@@ -138,7 +161,17 @@ int run(Runtime& r, const BootOptions& opt) {
         } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
+        if (g_req_quit.exchange(false)) {
+            LOG_I("the game closed itself");
+            break;
+        }
+        if (g_req_confirm.exchange(false) && opt.window && confirm_quit()) {
+            LOG_I("quit confirmed");
+            break;
+        }
+        if (g_req_minimize.exchange(false) && opt.window) window::minimize();
         if (opt.window) {
+            ui::toast::tick();
             ui::editbox::tick();
             ui::settings_menu::tick();
         }
@@ -189,5 +222,9 @@ int run(Runtime& r, const BootOptions& opt) {
     r.print_stats();
     return r.fatal() ? 1 : 0;
 }
+
+void request_quit() { g_req_quit = true; }
+void request_quit_confirm() { g_req_confirm = true; }
+void request_minimize() { g_req_minimize = true; }
 
 }  // namespace m72::app

@@ -16,6 +16,7 @@ struct WindowOptions {
     int width = 1920, height = 1080;   // pixels; shrunk to fit the screen if needed
     bool fullscreen = false;
     bool native_scale = false;         // game at its own size (1:1 pixels) when it fits, else fit
+    bool background = false;           // testing: open behind other windows without taking focus
 };
 // Create the window (main thread). game_w/h: the size the game renders at (portrait); it is framed
 // inside the (landscape) window.
@@ -41,6 +42,7 @@ void set_window_size(int w, int h);   // pixels; leaves fullscreen
 void set_fullscreen(bool on);
 bool fullscreen();
 void set_native_scale(bool on);
+void minimize();
 bool native_scale();
 
 // Input/events (main thread). Callbacks receive game-space coordinates.
