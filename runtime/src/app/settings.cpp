@@ -57,6 +57,8 @@ Settings load_settings(const std::string& path) {
         else if (k == "msaa") s.msaa = std::max(0, std::min(8, std::atoi(v.c_str())));
         else if (k == "fps") s.fps = v == "display" ? 0 : std::max(30, std::min(240, std::atoi(v.c_str())));
         else if (k == "render_scale") s.render_scale = v == "match" ? 0.0f : std::max(1.0f, std::min(3.0f, static_cast<float>(std::atof(v.c_str()))));
+        else if (k == "no_random_gacha") s.no_random_gacha = !(v == "0" || v == "no" || v == "false");
+        else if (k == "infinite_st") s.infinite_st = !(v == "0" || v == "no" || v == "false");
     }
     LOG_I("settings: %s", path.c_str());
     return s;
@@ -85,6 +87,11 @@ void save_settings(const std::string& path, const Settings& s) {
                  s.cursor_speed == 0 ? "slow" : s.cursor_speed == 2 ? "fast" : "normal", s.msaa,
                  s.fps == 0 ? "display" : std::to_string(s.fps).c_str(),
                  s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str());
+    std::fprintf(f,
+                 "# Test modes\n"
+                 "no_random_gacha = %s      # one summon banner: a free 10-pull (3 new Megido + 7 orbs) per completed chapter / event\n"
+                 "infinite_st = %s          # stamina (ST) is never used up\n",
+                 s.no_random_gacha ? "yes" : "no", s.infinite_st ? "yes" : "no");
     std::fprintf(f,
                  "# Your Megido 72 files when they are not next to the program (chosen on first start; empty = search\n"
                  "# the program's folder). game_package: the 2.0.1 XAPK / APKS / APKM, a merged APK, or split APKs\n"

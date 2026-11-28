@@ -87,9 +87,24 @@ artwork. **Settings**: the ☰ button in the top-right corner (or F1) opens page
 Graphics (window size presets 720p–4K, fullscreen, fit vs native 1:1 game picture, render
 resolution (default 3×), anti-aliasing (default 4× MSAA), frame rate (default 60; 30/120/display),
 background),
-Sound (master volume, mute), Controls (controller cursor speed, key list) and Cheats; they are saved
-in `settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game at its own
-720×1280 with 1:1 pixels whenever the window is tall enough (e.g. the 2560×1440 preset).
+Sound (master volume, mute), Controls (controller cursor speed, key list), Saves (import save data)
+and Cheats; they are saved in `settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game
+at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. the 2560×1440 preset).
+
+**Test modes** (both on by default):
+- **Gameplay > No Random Gacha**: the Summon screen's two banners become one banner whose 10-pull is
+  free: one per completed main-story chapter (12) or event (105 re-run events; the story end
+  quests cleared), counted from the save, so an imported save gets its pulls at once ("あと N 回" on
+  the button). Each 10-pull gives 3 summonable Megido the player doesn't own and 7 summonable orbs
+  they don't own (once they own them all: random Megido / orbs at the normal rates). The tutorial's
+  starter summon and the ticket summons are unchanged. "Normal summons" restores the game's banners.
+- **Cheats > Infinite ST**: stamina is never spent (the gauge stays full).
+- **Cheats > Max all unit levels / Max a unit's level...** (while playing): highest evolution (★6,
+  limit break 4) and Lv 80, through the game's own evolve / exp functions; the unit picker lists the
+  player's Megido. Not during battles (the command waits until the battle ends).
+
+The menu talks to the game patch through small files in the slot's save area (`m72_options.txt`,
+`m72_command.txt` / `m72_result.txt`, `m72_units.txt`, `m72_free_pulls.txt`; `src/app/game_bridge.*`).
 
 Controls: mouse = touch, right click / Esc / Backspace = Back. Controller: left stick / D-pad move a
 cursor, A = tap (hold to drag), B = Back, right stick = swipe.
@@ -117,6 +132,7 @@ window); started from a terminal it prints its log there too.
 | `src/hle/opensl.cpp`, `audio.h` | OpenSL ES on SDL3 audio: buffer-queue players → SDL audio streams mixed on one device, callbacks from a host audio thread, volume (mB), playback rate, master volume |
 | `src/hle/java_android.*` | Java methods: MyNativeActivity, Storage, Context, PackageManager, Build, Text2Bitmap2 (stb_truetype) |
 | `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
+| `src/app/game_bridge.*` | the Settings menu's link to the game patch: test-mode options, Cheats commands and their answers, the unit list (files in the slot's save area) |
 | `src/app/game_files.*` | finding/checking the player's game (XAPK / APKS / APKM, merged or split APKs, by content) and data folder; unpacking a bundle's APKs to the cache |
 | `src/app/save_slots.*` | save slots: folders + `slot.ini`, player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
 | `src/ui/launcher.*` | the program's own screens before the game starts (`gles::present_host`): launcher (start new save / select existing save / delete), first-start questions and messages (`ask`), progress |

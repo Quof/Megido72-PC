@@ -17,6 +17,9 @@ struct Settings {
     int fps = 60;                           // 30 (original), 60, 120, or 0 = the display's refresh rate
     float render_scale = 3.0f;              // 0 = match the window (the game draws at its on-screen size,
                                             // shown 1:1 - sharpest text); else 720x1280 x this (1, 1.5, 2, 3)
+    // Test modes (Settings menu: Gameplay / Cheats); the game patch reads them from the save area.
+    bool no_random_gacha = true;            // one banner: a free 10-pull per completed chapter / event
+    bool infinite_st = true;                // stamina (ST) is never used up
     // The player's game files, when not found next to the program (picked on first start).
     std::string game_package;               // the XAPK (or one of its split APKs / their folder)
     std::string game_data;                  // the game data folder (Android/data/com.dena.a12021245/files)

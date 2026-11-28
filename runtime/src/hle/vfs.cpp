@@ -212,16 +212,18 @@ std::shared_ptr<HostFile> Vfs::open(const std::string& guest_path, const std::st
         if (ch != 't' && ch != 'b' && ch != 'e') m += ch;   // Android has no text mode; 'e' = O_CLOEXEC
     m += 'b';
     std::FILE* f = platform::fopen_utf8(host, m.c_str());
+    // the game patch polls its m72_*.txt files with the Settings menu several times a second: not logged
+    const bool quiet = guest_path.find("/files/m72_") != std::string::npos;
     if (!f) {
         if (err) *err = 2;
-        LOG_T("open %s (%s) -> ENOENT", guest_path.c_str(), mode.c_str());
+        if (!quiet) LOG_T("open %s (%s) -> ENOENT", guest_path.c_str(), mode.c_str());
         return nullptr;
     }
     auto hf = std::make_shared<HostFile>();
     hf->f = f;
     hf->host_path = host;
     hf->guest_path = guest_path;
-    LOG_T("open %s (%s) -> %s", guest_path.c_str(), mode.c_str(), host.c_str());
+    if (!quiet) LOG_T("open %s (%s) -> %s", guest_path.c_str(), mode.c_str(), host.c_str());
     return hf;
 }
 

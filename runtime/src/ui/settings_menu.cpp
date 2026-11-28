@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "app/frame_rate.h"
+#include "app/game_bridge.h"
 #include "app/game_files.h"
 #include "app/save_slots.h"
 #include "core/log.h"
@@ -32,7 +33,8 @@ const char* const kTabs[] = {"Gameplay", "Graphics", "Sound", "Controls", "Saves
 enum Tab { kGameplay, kGraphics, kSound, kControls, kSaves, kCheats, kTabCount };
 const float kCursorSpeeds[] = {550.0f, 900.0f, 1400.0f};
 
-enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave, Close };
+enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave,
+                 NoRandomGacha, InfiniteSt, MaxAll, UnitList, UnitPick, UnitPrev, UnitNext, UnitBack, Close };
 enum class Kind { Header, Option, Stepper, Note, Button, Segments };
 struct Row {
     Kind kind;
@@ -70,6 +72,13 @@ bool g_game_running = false;
 bool g_import_request = false, g_import_busy = false, g_import_done = false;
 std::string g_import_folder;                 // from the picker ("" = cancelled)
 std::vector<std::string> g_import_status;    // shown under the button
+// Cheats page: commands run by the game patch (app::bridge); the unit picker lists the player's Megido.
+bool g_unit_mode = false;
+int g_unit_page = 0;
+constexpr int kUnitsPerPage = 10;
+std::vector<app::bridge::Unit> g_units;
+int g_cmd_seq = 0, g_cmd_poll = 0;
+std::string g_cmd_status;                    // "Maxing ..." / the game's answer
 
 std::vector<Row> page_rows() {
     std::vector<Row> r;
@@ -141,13 +150,24 @@ std::vector<Row> page_rows() {
         r.push_back({Kind::Note, "B: back    Right stick: swipe"});
         r.push_back({Kind::Note, "Start / B: skip movies"});
         break;
-    case kGameplay:
+    case kGameplay: {
         r.push_back({Kind::Header, "Summoning"});
-        r.push_back({Kind::Note, "Coming soon: summon rates, pity and"});
-        r.push_back({Kind::Note, "guaranteed-unit options."});
+        Row row{Kind::Segments, "", false, Act::NoRandomGacha};
+        row.segs = {"No Random Gacha", "Normal summons"};
+        row.sel = g_s.no_random_gacha ? 0 : 1;
+        r.push_back(row);
+        if (g_s.no_random_gacha) {
+            r.push_back({Kind::Note, "Test mode: one banner instead of the two."});
+            r.push_back({Kind::Note, "A free 10-pull for every completed chapter"});
+            r.push_back({Kind::Note, "or event: 3 Megido you don't have + 7 orbs."});
+        } else {
+            r.push_back({Kind::Note, "The game's own banners and rates."});
+        }
+        r.push_back({Kind::Note, "Applies the next time you open Summon."});
         r.push_back({Kind::Header, "Battle"});
         r.push_back({Kind::Note, "Coming soon."});
         break;
+    }
     case kSaves:
         r.push_back({Kind::Header, "Import save data"});
         if (g_saves_root.empty()) {
@@ -163,12 +183,42 @@ std::vector<Row> page_rows() {
         }
         for (const std::string& line : g_import_status) r.push_back({Kind::Note, line});
         break;
-    case kCheats:
-        r.push_back({Kind::Header, "Units"});
-        r.push_back({Kind::Note, "Coming soon: max the level of a selected"});
-        r.push_back({Kind::Note, "unit, and more."});
+    case kCheats: {
+        if (g_unit_mode) {   // the unit picker
+            const int pages = std::max(1, (static_cast<int>(g_units.size()) + kUnitsPerPage - 1) / kUnitsPerPage);
+            g_unit_page = std::clamp(g_unit_page, 0, pages - 1);
+            r.push_back({Kind::Header, "Max a unit's level   (page " + std::to_string(g_unit_page + 1) + " / " +
+                                           std::to_string(pages) + ")"});
+            if (g_units.empty()) r.push_back({Kind::Note, "No units yet (the list updates when the game saves)."});
+            for (int i = g_unit_page * kUnitsPerPage; i < std::min(static_cast<int>(g_units.size()), (g_unit_page + 1) * kUnitsPerPage); ++i) {
+                const auto& u = g_units[static_cast<std::size_t>(i)];
+                std::string text = u.name + "   Lv " + std::to_string(u.level);
+                if (u.max_level > 0) text += " / " + std::to_string(u.max_level);
+                r.push_back({Kind::Button, text, false, Act::UnitPick, u.id});
+            }
+            if (!g_cmd_status.empty()) r.push_back({Kind::Note, g_cmd_status});
+            Row nav{Kind::Segments, "", false, Act::None};
+            nav.segs = {"< Prev", "Next >", "Back"};
+            nav.act = Act::UnitPrev;   // segment 0 prev, 1 next, 2 back (see apply_locked)
+            r.push_back(nav);
+            break;
+        }
+        r.push_back({Kind::Header, "Stamina"});
+        Row ap{Kind::Segments, "", false, Act::InfiniteSt};
+        ap.segs = {"Infinite ST", "Normal"};
+        ap.sel = g_s.infinite_st ? 0 : 1;
+        r.push_back(ap);
+        r.push_back({Kind::Header, "Unit levels"});
+        if (!g_game_running) {
+            r.push_back({Kind::Note, "Available while playing."});
+        } else {
+            r.push_back({Kind::Button, "Max all unit levels", false, Act::MaxAll});
+            r.push_back({Kind::Button, "Max a unit's level...", false, Act::UnitList});
+            if (!g_cmd_status.empty()) r.push_back({Kind::Note, g_cmd_status});
+        }
         r.push_back({Kind::Note, "Cheats only change this PC's save."});
         break;
+    }
     default:
         break;
     }
@@ -360,6 +410,8 @@ void save_changes() {
     if (g_s.msaa != b.msaa) out.msaa = g_s.msaa;
     if (g_s.fps != b.fps) out.fps = g_s.fps;
     if (g_s.render_scale != b.render_scale) out.render_scale = g_s.render_scale;
+    if (g_s.no_random_gacha != b.no_random_gacha) out.no_random_gacha = g_s.no_random_gacha;
+    if (g_s.infinite_st != b.infinite_st) out.infinite_st = g_s.infinite_st;
     app::save_settings(g_path, out);
 }
 
@@ -416,6 +468,44 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         g_s.cursor_speed = r.arg;
         window::set_cursor_speed(kCursorSpeeds[r.arg]);
         break;
+    case Act::NoRandomGacha:
+    case Act::InfiniteSt:
+        if (seg < 0) return;
+        (r.act == Act::NoRandomGacha ? g_s.no_random_gacha : g_s.infinite_st) = seg == 0;
+        app::bridge::write_options(g_s);
+        LOG_I("settings: %s %s", r.act == Act::NoRandomGacha ? "no random gacha" : "infinite ST", seg == 0 ? "on" : "off");
+        break;
+    case Act::MaxAll:
+        g_cmd_seq = app::bridge::send("max_all");
+        g_cmd_status = g_cmd_seq ? "Maxing every unit..." : "";
+        g_dirty = true;
+        return;
+    case Act::UnitList:   // the game writes a fresh list; it is loaded when it answers (tick)
+        g_units = app::bridge::units();
+        g_unit_mode = true;
+        g_unit_page = 0;
+        g_cmd_seq = app::bridge::send("list_units");
+        g_cmd_status = "Loading your units...";
+        g_dirty = true;
+        return;
+    case Act::UnitPick: {
+        g_cmd_seq = app::bridge::send("max_unit " + std::to_string(r.arg));
+        std::string name;
+        for (const auto& u : g_units)
+            if (u.id == r.arg) name = u.name;
+        g_cmd_status = g_cmd_seq ? "Maxing " + name + "..." : "";
+        g_dirty = true;
+        return;
+    }
+    case Act::UnitPrev:   // the picker's navigation row: < Prev | Next > | Back
+        if (seg == 0) g_unit_page = std::max(0, g_unit_page - 1);
+        else if (seg == 1) ++g_unit_page;
+        else if (seg == 2) {
+            g_unit_mode = false;
+            g_cmd_status.clear();
+        }
+        g_dirty = true;
+        return;
     case Act::ImportSave:
         g_import_request = true;   // the picker is opened by tick(), outside this lock
         g_import_status.clear();
@@ -514,6 +604,17 @@ void tick() {
     start_import_picker();
     std::lock_guard lk(g_mu);
     if (g_import_done) finish_import_locked();
+    // the game's answer to a Cheats command (checked a few times a second)
+    if (g_cmd_seq > 0 && ++g_cmd_poll >= 15) {
+        g_cmd_poll = 0;
+        const std::string answer = app::bridge::result(g_cmd_seq);
+        if (!answer.empty()) {
+            g_cmd_status = answer;
+            g_cmd_seq = 0;
+            if (g_unit_mode) g_units = app::bridge::units();
+            g_dirty = true;
+        }
+    }
     int pw = 0, ph = 0;
     window::drawable_size(&pw, &ph);
     if (pw != g_pw || ph != g_ph || window::fullscreen() != g_fs) g_dirty = true;

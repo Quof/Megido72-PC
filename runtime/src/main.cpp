@@ -21,6 +21,7 @@
 
 #include "app/android_app.h"
 #include "app/frame_rate.h"
+#include "app/game_bridge.h"
 #include "app/game_files.h"
 #include "app/game_patches.h"
 #include "app/save_slots.h"
@@ -485,6 +486,8 @@ int main(int argc, char** argv) {
         boot.display = ui::settings_menu::current();   // incl. changes made in the menu before the game started
         lu::progress("Loading...", slot.id.empty() ? std::string() : slot.label, -1);
     }
+    app::bridge::start(opt.save_dir);   // test-mode options and Cheats commands for the game patch
+    app::bridge::write_options(boot.display);
     const auto t0 = std::chrono::steady_clock::now();
 
     Runtime runtime(opt);

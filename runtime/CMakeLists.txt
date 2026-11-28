@@ -78,6 +78,7 @@ add_executable(m72host
     src/ui/toast.cpp
     src/ui/settings_menu.cpp
     src/app/settings.cpp
+    src/app/game_bridge.cpp
     src/app/game_files.cpp
     src/app/save_slots.cpp
     src/ui/launcher.cpp
