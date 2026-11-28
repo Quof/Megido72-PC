@@ -84,7 +84,9 @@ static void usage() {
         "  --slot ID             play this save slot (skips the launcher screen)\n"
         "  --stage init|boot     init: static constructors only; boot: run the game (default)\n"
         "  --headless            no window (GL stubs) - for tests\n"
-        "  --background          open the window behind other windows without taking focus (tests)\n"
+        "  --background          open the window behind other windows without taking focus (tests;\n"
+        "                        also muted unless --sound)\n"
+        "  --mute / --sound      game sound off / on for this run (default: settings.ini)\n"
         "  --frames N            stop after N rendered frames\n"
         "  --seconds S           stop after S seconds (window mode: default = until closed)\n"
         "  --taps F:X:Y,...      inject a tap at game coordinates (X,Y) on frame F (720x1280 portrait)\n"
@@ -246,6 +248,7 @@ int main(int argc, char** argv) {
     bool fresh = false, new_game = false;
     std::string profile, slot_id, cli_game, cli_data;
     std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa;
+    int cli_mute = -1;   // -1: settings.ini
     std::vector<std::string> launcher_script;
     platform::attach_parent_console();
     const std::vector<std::string> args = platform::utf8_args(argc, argv);
@@ -267,6 +270,8 @@ int main(int argc, char** argv) {
         else if (a == "--profile") profile = next();
         else if (a == "--headless") boot.window = false;
         else if (a == "--background") boot.background_window = true;
+        else if (a == "--mute") cli_mute = 1;
+        else if (a == "--sound") cli_mute = 0;
         else if (a == "--window") cli_window = next();
         else if (a == "--scale") cli_scale = next();
         else if (a == "--fps") cli_fps = next();
@@ -348,6 +353,8 @@ int main(int argc, char** argv) {
         boot.display.window_h = h;
         boot.display.fullscreen = false;
     }
+    if (cli_mute < 0 && boot.background_window) cli_mute = 1;   // test runs are silent unless --sound
+    if (cli_mute >= 0) boot.display.mute = cli_mute == 1;
     if (!cli_scale.empty()) boot.display.native_scale = cli_scale == "native";
     if (!cli_fps.empty()) boot.display.fps = cli_fps == "display" ? 0 : std::max(30, std::atoi(cli_fps.c_str()));
     if (!cli_msaa.empty()) boot.display.msaa = std::max(0, std::min(8, std::atoi(cli_msaa.c_str())));
