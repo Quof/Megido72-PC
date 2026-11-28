@@ -87,7 +87,8 @@ void save_settings(const std::string& path, const Settings& s) {
                  s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str());
     std::fprintf(f,
                  "# Your Megido 72 files when they are not next to the program (chosen on first start; empty = search\n"
-                 "# the program's folder). game_package: the 2.0.1 XAPK; game_data: Android/data/com.dena.a12021245/files\n"
+                 "# the program's folder). game_package: the 2.0.1 XAPK / APKS / APKM, a merged APK, or split APKs\n"
+                 "# joined with | (main APK first); game_data: Android/data/com.dena.a12021245/files\n"
                  "game_package = %s\n"
                  "game_data = %s\n",
                  s.game_package.c_str(), s.game_data.c_str());

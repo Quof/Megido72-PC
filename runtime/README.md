@@ -38,6 +38,23 @@ inside it, so the first start unpacks them once to `cache/apk` (~950 MB, a few s
 screen). Settings, saves (`saves/`), the cache and `m72host.log` stay in the program's folder; if it
 is read-only they go to `%APPDATA%\Megido72` (Linux: `~/.local/share/megido72`).
 
+**Which game files work:** the game is three APKs (Android split APKs), and all three are needed:
+
+| Part | File (XAPK name / name on a phone) | Holds |
+|---|---|---|
+| main APK | `com.dena.a12021245.apk` / `base.apk` | scripts, master data, fonts, opening movie (110 MB) |
+| program code | `config.arm64_v8a.apk` / `split_config.arm64_v8a.apk` | the game's native code, `libgk.so` (21 MB) |
+| asset pack | `gk_asset_pack.apk` / `split_gk_asset_pack.apk` | music, some UI data, help pages (816 MB) |
+
+Accepted: the **XAPK**, an **APKS** (SAI) or **APKM** (APKMirror) bundle, a **merged APK** (one APK
+holding all three, e.g. from an APK merger; used in place, no unpacking; a merger's own signature is
+fine), or the **split APK files** (found together in one folder, or chosen one by one: when only the
+main APK is found or chosen, the first start says what is missing and asks for each remaining file).
+**The main APK alone is not enough**: it has none of the game's code, and some data the game needs
+is only in the asset pack (the phone's data folder does not have it). From a phone with the game
+installed, `adb shell pm path com.dena.a12021245` lists the three files and `adb pull` copies them.
+Split APKs chosen from different folders are remembered as one `game_package` line joined with `|`.
+
 **Save slots:** the launcher screen in the window offers **Start new save** (a new game from the
 prologue) and **Select existing save**: every slot with the player's name, rank and when it was last
 played; click one to continue it, or **Delete** it (asks first; the folder goes to the Recycle Bin).
@@ -89,7 +106,7 @@ window); started from a terminal it prints its log there too.
 | `src/hle/opensl.cpp`, `audio.h` | OpenSL ES on SDL3 audio: buffer-queue players → SDL audio streams mixed on one device, callbacks from a host audio thread, volume (mB), playback rate, master volume |
 | `src/hle/java_android.*` | Java methods: MyNativeActivity, Storage, Context, PackageManager, Build, Text2Bitmap2 (stb_truetype) |
 | `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
-| `src/app/game_files.*` | finding/checking the player's XAPK (or split APKs) and data folder; unpacking the XAPK's APKs to the cache |
+| `src/app/game_files.*` | finding/checking the player's game (XAPK / APKS / APKM, merged or split APKs, by content) and data folder; unpacking a bundle's APKs to the cache |
 | `src/app/save_slots.*` | save slots: folders + `slot.ini`, player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
 | `src/ui/launcher.*` | the launcher screen (start new save / select existing save / delete) and the progress screen, drawn before the game starts (`gles::present_host`) |
 | `src/app/game_patches.*`, `patches/m72_patches.py` | game patches run inside the game's own Python (see below) |
@@ -220,6 +237,6 @@ stereo at the device rate); `--py patches/debug/trace_sound.py` logs the game's 
 720×1280 portrait), `--screenshot F:FILE`, `--type F:TEXT` (type into an open text box;
 `<enter>`/`<esc>`), `--click F:X:Y` (window-pixel click for the window UI), `--window WxH|fullscreen`,
 `--scale fit|native`, `--profile NAME`, `--background`, `--click F:X:Y`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
-folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`, `--game FILE` (the XAPK / an
-APK / their folder), `--data DIR` (the game data folder), `--slot ID` (skip the launcher),
+folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`, `--game FILE` (the XAPK / APKS /
+APKM, a merged APK, a split APK or their folder; repeat it to give split APKs one by one), `--data DIR` (the game data folder), `--slot ID` (skip the launcher),
 `--launcher-script "wait:N;tap:X:Y;key:back;shot:FILE"` (drive the launcher in tests).

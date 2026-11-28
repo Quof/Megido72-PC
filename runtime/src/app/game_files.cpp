@@ -50,27 +50,38 @@ unsigned classify(const std::string& path) {
     return k;
 }
 
-// Roles of the APKs inside an XAPK, by file name.
+// Roles of the APKs inside an XAPK / APKS / APKM bundle, by file name (their content is checked
+// once extracted).
 const char* role_of(const std::string& entry) {
     const std::string n = lower(entry.substr(entry.find_last_of('/') + 1));
+    if (!n.ends_with(".apk")) return nullptr;
     if (n == "com.dena.a12021245.apk" || n == "base.apk") return "base";
-    if (n == "config.arm64_v8a.apk" || n == "split_config.arm64_v8a.apk") return "lib";
-    if (n == "gk_asset_pack.apk" || n == "split_gk_asset_pack.apk") return "pack";
+    if (n.find("arm64_v8a") != std::string::npos) return "lib";         // config.arm64_v8a.apk, split_config.arm64_v8a.apk
+    if (n.find("gk_asset_pack") != std::string::npos) return "pack";   // gk_asset_pack.apk, split_gk_asset_pack.apk
     return nullptr;
+}
+
+std::vector<std::string> split_package(const std::string& s) {
+    std::vector<std::string> v;
+    for (std::size_t p = 0; p <= s.size();) {
+        const std::size_t q = std::min(s.find(kSep, p), s.size());
+        if (q > p) v.push_back(s.substr(p, q - p));
+        p = q + 1;
+    }
+    return v;
 }
 const char* cache_name(const std::string& role) {
     return role == "base" ? "com.dena.a12021245.apk" : role == "lib" ? "config.arm64_v8a.apk" : "gk_asset_pack.apk";
 }
 
 const char kNotOffline[] =
-    "This is not the offline version (2.0.1) of Megido 72. The PC version needs the 2.0.1 XAPK "
+    "This is not the offline version (2.0.1) of Megido 72. The PC version needs version 2.0.1 "
     "(the last release, which plays without the servers).";
 
-// A folder of split APKs (or one universal APK). `preferred` is checked first.
-std::string apk_set(const fs::path& folder, const std::string& preferred, Apks& out) {
+// Split APKs (or one merged APK): the `chosen` files first, then the other APKs in `folder`.
+std::string apk_set(const fs::path& folder, const std::vector<std::string>& chosen, Apks& out, unsigned* missing) {
     out = {};
-    std::vector<std::string> files;
-    if (!preferred.empty()) files.push_back(preferred);
+    std::vector<std::string> files = chosen;
     std::error_code ec;
     for (const auto& de : fs::directory_iterator(folder, ec))
         if (de.is_regular_file(ec) && lower(U(de.path().extension())) == ".apk") files.push_back(U(de.path()));
@@ -84,9 +95,15 @@ std::string apk_set(const fs::path& folder, const std::string& preferred, Apks& 
         if ((k & kApk) && !(k & (kBase | kLib | kPack)) && lower(U(P(f).filename())).find("a12021245") != std::string::npos)
             foreign_build = true;
     }
+    const unsigned miss = (out.base.empty() ? kPartBase : 0u) | (out.lib.empty() ? kPartLib : 0u) | (out.pack.empty() ? kPartPack : 0u);
+    if (missing) *missing = foreign_build && out.base.empty() ? 0u : miss;
     if (out.base.empty()) return foreign_build ? kNotOffline : "Megido 72's main APK (com.dena.a12021245.apk, version 2.0.1) was not found.";
-    if (out.lib.empty()) return "config.arm64_v8a.apk (the game's program files) must be in the same folder as the main APK.";
-    if (out.pack.empty()) return "gk_asset_pack.apk (the game's music and other assets) must be in the same folder as the main APK.";
+    if (out.lib.empty())
+        return "config.arm64_v8a.apk (the game's program code; on a phone split_config.arm64_v8a.apk) is missing. "
+               "It comes with the main APK in the XAPK.";
+    if (out.pack.empty())
+        return "gk_asset_pack.apk (the game's music and other assets; on a phone split_gk_asset_pack.apk) is missing. "
+               "It comes with the main APK in the XAPK.";
     return "";
 }
 
@@ -141,8 +158,10 @@ void search_rec(const fs::path& d, int depth, Found& f, std::string& xapk) {
         }
         const std::string ext = lower(U(p.extension()));
         if (ext == ".apk" && f.package.empty()) {
-            if (check_package(U(p)).empty()) f.package = U(p);   // split APKs: usable as they are
-        } else if ((ext == ".xapk" || ext == ".apks") && xapk.empty()) {
+            unsigned missing = 0;
+            if (check_package(U(p), &missing).empty()) f.package = U(p);   // split / merged APKs: usable as they are
+            else if (f.partial.empty() && missing != 0 && missing != kAllParts) f.partial = U(p);
+        } else if ((ext == ".xapk" || ext == ".apks" || ext == ".apkm") && xapk.empty()) {
             if (check_package(U(p)).empty()) xapk = U(p);
         }
     }
@@ -151,14 +170,34 @@ void search_rec(const fs::path& d, int depth, Found& f, std::string& xapk) {
 }
 }  // namespace
 
-std::string check_package(const std::string& path) {
-    const fs::path p = P(path);
+std::string first_path(const std::string& package) { return package.substr(0, package.find(kSep)); }
+
+unsigned parts_in(const std::string& apk_file) {
+    const unsigned k = classify(apk_file);
+    return (k & kBase ? kPartBase : 0u) | (k & kLib ? kPartLib : 0u) | (k & kPack ? kPartPack : 0u);
+}
+
+const char* part_file_name(Part p) {
+    return p == kPartBase ? "com.dena.a12021245.apk" : p == kPartLib ? "config.arm64_v8a.apk" : "gk_asset_pack.apk";
+}
+
+std::string check_package(const std::string& package, unsigned* missing) {
+    if (missing) *missing = 0;
+    const std::vector<std::string> paths = split_package(package);
+    if (paths.empty()) return "No file was chosen.";
     Apks a;
-    if (is_dir(p)) return apk_set(p, "", a);
+    if (paths.size() > 1) {   // split APKs chosen one by one
+        for (const std::string& f : paths)
+            if (!is_file(P(f))) return "The file " + f + " does not exist.";
+        return apk_set(P(paths[0]).parent_path(), paths, a, missing);
+    }
+    const std::string& path = paths[0];
+    const fs::path p = P(path);
+    if (is_dir(p)) return apk_set(p, {}, a, missing);
     if (!is_file(p)) return "The file does not exist.";
     const unsigned k = classify(path);
     if (k == 0) return "This is not an APK or XAPK file.";
-    if (k & kApk) return apk_set(p.parent_path(), path, a);
+    if (k & kApk) return apk_set(p.parent_path(), {path}, a, missing);
     // XAPK / APKS bundle: the three APKs must be inside (their content is checked when extracted).
     apk::Zip z;
     z.open(path);
@@ -201,6 +240,7 @@ Found search(const std::string& dir, int depth) {
 }
 
 bool needs_extraction(const std::string& package, const std::string& cache_dir) {
+    if (package.find(kSep) != std::string::npos) return false;   // split APKs
     const fs::path p = P(package);
     if (is_dir(p) || (classify(package) & kApk)) return false;   // split APKs are used in place
     const fs::path c = P(cache_dir);
@@ -212,9 +252,11 @@ bool needs_extraction(const std::string& package, const std::string& cache_dir) 
 
 std::string prepare(const std::string& package, const std::string& cache_dir, Apks& out,
                     const std::function<void(float, const std::string&)>& progress, const std::atomic<bool>* cancel) {
+    const std::vector<std::string> paths = split_package(package);
+    if (paths.size() > 1) return apk_set(P(paths[0]).parent_path(), paths, out, nullptr);
     const fs::path p = P(package);
-    if (is_dir(p)) return apk_set(p, "", out);
-    if (classify(package) & kApk) return apk_set(p.parent_path(), package, out);
+    if (is_dir(p)) return apk_set(p, {}, out, nullptr);
+    if (classify(package) & kApk) return apk_set(p.parent_path(), {package}, out, nullptr);
 
     // XAPK: its APKs are compressed inside it; the runtime needs them as plain files (the engine reads
     // stored assets straight out of an APK at their offsets, like Android does).

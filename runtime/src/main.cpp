@@ -73,7 +73,8 @@ static void usage() {
         "usage: m72host [options]\n"
         "  Put your Megido 72 2.0.1 XAPK and your game data folder (Android/data/com.dena.a12021245/files)\n"
         "  next to m72host, or choose them when asked on the first start.\n"
-        "  --game FILE           the XAPK (or one of its split APKs / their folder)\n"
+        "  --game FILE           the XAPK / APKS / APKM, a merged APK, or split APKs (their folder, or\n"
+        "                        --game once per file)\n"
         "  --data DIR            the game data folder\n"
         "  --slot ID             play this save slot (skips the launcher screen)\n"
         "  --stage init|boot     init: static constructors only; boot: run the game (default)\n"
@@ -105,23 +106,75 @@ static void usage() {
 namespace {
 const char kTitle[] = "Megido 72";
 
-// First start: ask for the XAPK. "" = the player quit.
-std::string ask_package(const std::string& start_dir) {
+// What each part of the game is, for the player.
+const char* part_description(gf::Part p) {
+    return p == gf::kPartBase ? "the main APK (com.dena.a12021245.apk, on a phone base.apk)"
+         : p == gf::kPartLib  ? "the game's program code (config.arm64_v8a.apk, on a phone split_config.arm64_v8a.apk)"
+                              : "the music and other assets (gk_asset_pack.apk, on a phone split_gk_asset_pack.apk)";
+}
+
+// An APK of the game whose other parts are missing (e.g. only the base APK): asks for each missing
+// part. Returns the complete package ("a.apk|b.apk|c.apk"), "" to choose another file, or "quit".
+std::string complete_package(std::string package) {
+    for (;;) {
+        unsigned missing = 0;
+        const std::string why = gf::check_package(package, &missing);
+        if (why.empty()) return package;
+        if (missing == 0 || missing == gf::kAllParts) {
+            LOG_W("chosen package %s: %s", package.c_str(), why.c_str());
+            window::message_box(kTitle, "This file can't be used:\n\n" + why, {"OK"}, true);
+            return "";
+        }
+        const gf::Part part = (missing & gf::kPartBase) ? gf::kPartBase : (missing & gf::kPartLib) ? gf::kPartLib : gf::kPartPack;
+        std::string have, need;
+        for (gf::Part p : {gf::kPartBase, gf::kPartLib, gf::kPartPack})
+            (missing & p ? need : have) += std::string("\n- ") + part_description(p);
+        LOG_I("package %s: missing parts %u, asking for %s", package.c_str(), missing, gf::part_file_name(part));
+        const int r = window::message_box(
+            kTitle,
+            "Megido 72 comes in three parts. Found so far:" + have + "\n\nStill needed:" + need +
+                "\n\nThey are all inside the 2.0.1 XAPK (or APKS / APKM bundle), so you can choose that instead. "
+                "From a phone with the game installed they can be copied with adb "
+                "(adb shell pm path com.dena.a12021245, then adb pull each file).",
+            {std::string("Select ") + gf::part_file_name(part) + "...", "Choose another file...", "Quit"});
+        if (r == 2 || r < 0) return "quit";
+        if (r == 1) return "";
+        const fs::path first = from_utf8(gf::first_path(package));
+        const std::string p = window::pick_file(std::string("Select ") + gf::part_file_name(part), "APK file", "apk",
+                                                to_utf8(first.parent_path()));
+        if (p.empty()) continue;
+        if (!(gf::parts_in(p) & part)) {
+            window::message_box(kTitle, std::string("This file is not ") + part_description(part) + " of Megido 72 version 2.0.1.", {"OK"}, true);
+            continue;
+        }
+        package += gf::kSep + p;
+    }
+}
+
+// First start: ask for the game (XAPK, APKs). `partial`: an incomplete APK set found next to the
+// program, completed first. "" = the player quit.
+std::string ask_package(const std::string& start_dir, const std::string& partial) {
+    if (!partial.empty()) {
+        const std::string p = complete_package(partial);
+        if (p == "quit") return "";
+        if (!p.empty()) return p;
+    }
     for (;;) {
         const int r = window::message_box(
             kTitle,
             "Megido 72 needs your own copy of the game.\n\n"
-            "Select the Megido 72 XAPK file, version 2.0.1 (the offline version).\n\n"
+            "Select the Megido 72 XAPK file, version 2.0.1 (the offline version). APKS / APKM bundles, "
+            "a merged APK, or the split APK files (the main APK first) work too.\n\n"
             "Tip: put the XAPK and your game data folder in the program's folder and they are found "
             "automatically.",
-            {"Select XAPK...", "Quit"});
+            {"Select game file...", "Quit"});
         if (r != 0) return "";
-        const std::string p = window::pick_file("Select the Megido 72 XAPK (version 2.0.1)", "Megido 72 XAPK or APK", "xapk;apk;apks", start_dir);
+        const std::string p = window::pick_file("Select the Megido 72 XAPK or APK (version 2.0.1)", "Megido 72 XAPK or APK",
+                                                "xapk;apks;apkm;apk", start_dir);
         if (p.empty()) continue;
-        const std::string why = gf::check_package(p);
-        if (why.empty()) return p;
-        LOG_W("chosen package %s: %s", p.c_str(), why.c_str());
-        window::message_box(kTitle, "This file can't be used:\n\n" + why, {"OK"}, true);
+        const std::string done = complete_package(p);
+        if (done == "quit") return "";
+        if (!done.empty()) return done;
     }
 }
 
@@ -183,7 +236,7 @@ int main(int argc, char** argv) {
         std::string a = args[static_cast<std::size_t>(i)];
         auto next = [&]() -> std::string { return i + 1 < nargs ? args[static_cast<std::size_t>(++i)] : ""; };
         if (a == "--root") opt.root = next();
-        else if (a == "--game") cli_game = next();
+        else if (a == "--game") cli_game += (cli_game.empty() ? "" : std::string(1, gf::kSep)) + next();   // repeatable: split APKs
         else if (a == "--data") cli_data = next();
         else if (a == "--slot") slot_id = next();
         else if (a == "--stage") opt.stage = next();
@@ -326,9 +379,12 @@ int main(int argc, char** argv) {
     gf::Apks apks;
     for (;;) {
         if (package.empty()) {
-            if (!interactive) return fail("Megido 72's XAPK was not found. Put it next to m72host or use --game FILE.");
+            if (!interactive) {
+                if (!next_to.partial.empty()) return fail(next_to.partial + ": " + gf::check_package(next_to.partial));
+                return fail("Megido 72's XAPK was not found. Put it next to m72host or use --game FILE.");
+            }
             LOG_I("asking for the game package");
-            package = ask_package(exe_dir);
+            package = ask_package(exe_dir, chosen ? "" : next_to.partial);
             if (package.empty()) return 0;
             chosen = true;
         }
@@ -350,7 +406,7 @@ int main(int argc, char** argv) {
         LOG_I("asking for the game data folder");
         ui::launcher::progress("First start", "Select your game data folder", -1);
         // usually next to the XAPK
-        const fs::path pp = from_utf8(package);
+        const fs::path pp = from_utf8(gf::first_path(package));
         data = ask_data(to_utf8(fs::is_directory(pp) ? pp : pp.parent_path()));
         if (data.empty()) return 0;
         chosen = true;
