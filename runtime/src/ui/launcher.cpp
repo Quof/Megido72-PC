@@ -189,6 +189,7 @@ bool frame(bool& dirty, const std::function<void()>& draw, const std::function<v
     handlers.frame_click = ui::settings_menu::on_click;
     handlers.menu_key = ui::settings_menu::toggle;
     handlers.display_changed = ui::settings_menu::on_display_changed;
+    handlers.menu_nav = ui::settings_menu::on_nav;
     if (!window::pump(handlers, 10)) return false;
     std::string shot;
     if (g_wait > 0) --g_wait;

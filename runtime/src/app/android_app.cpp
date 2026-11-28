@@ -155,6 +155,7 @@ int run(Runtime& r, const BootOptions& opt) {
     handlers.frame_click = ui::settings_menu::on_click;
     handlers.menu_key = ui::settings_menu::toggle;
     handlers.display_changed = ui::settings_menu::on_display_changed;
+    handlers.menu_nav = ui::settings_menu::on_nav;
     std::size_t next_tap = 0, next_typing = 0, next_click = 0;
     struct PendingUp { std::uint64_t frame; float x, y; };
     std::vector<PendingUp> pending_up;

@@ -61,6 +61,9 @@ struct Handlers {
     std::function<bool(int action, float px, float py)> frame_click;
     std::function<void()> menu_key;
     std::function<void()> display_changed;
+    // Mouse wheel (up -1 / down +1), Left / Page Up (-1), Right / Page Down (+1) and Esc (0) before the
+    // game sees them; return true while a window dialog uses them.
+    std::function<bool(int what)> menu_nav;
 };
 // Process pending events, waiting at most `timeout_ms`. Returns false once the user closed the window.
 bool pump(const Handlers& h, int timeout_ms);

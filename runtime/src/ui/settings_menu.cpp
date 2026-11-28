@@ -34,7 +34,7 @@ enum Tab { kGameplay, kGraphics, kSound, kControls, kSaves, kCheats, kTabCount }
 const float kCursorSpeeds[] = {550.0f, 900.0f, 1400.0f};
 
 enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave,
-                 NoRandomGacha, InfiniteSt, MaxAll, UnitList, UnitPick, UnitPrev, UnitNext, UnitBack, Close };
+                 NoRandomGacha, InfiniteSt, MaxAll, UnitList, Close };
 enum class Kind { Header, Option, Stepper, Note, Button, Segments };
 struct Row {
     Kind kind;
@@ -73,12 +73,19 @@ bool g_import_request = false, g_import_busy = false, g_import_done = false;
 std::string g_import_folder;                 // from the picker ("" = cancelled)
 std::vector<std::string> g_import_status;    // shown under the button
 // Cheats page: commands run by the game patch (app::bridge); the unit picker lists the player's Megido.
-bool g_unit_mode = false;
-int g_unit_page = 0;
-constexpr int kUnitsPerPage = 10;
 std::vector<app::bridge::Unit> g_units;
+enum class Cmd { None, MaxAll, ListUnits, MaxUnit };
+Cmd g_cmd = Cmd::None;                       // the command waiting for the game's answer
 int g_cmd_seq = 0, g_cmd_poll = 0;
-std::string g_cmd_status;                    // "Maxing ..." / the game's answer
+std::string g_cmd_status;                    // Cheats page: "Maxing ..." / the game's answer
+// The unit picker: a dialog over the window (Cheats > Max a unit's level...), 16 units a page.
+bool g_unit_dialog = false;
+int g_unit_page = 0, g_pending_unit = 0;
+std::string g_dlg_status;
+constexpr int kGridCols = 4, kGridRows = 4, kUnitsPerPage = kGridCols * kGridRows;
+struct DlgHit { float x0, y0, x1, y1; int kind, id; };   // kind: 0 unit, 1 previous page, 2 next page, 3 close
+std::vector<DlgHit> g_dlg_hits;
+float g_dx = 0, g_dy = 0, g_dw = 0, g_dh = 0;           // dialog rectangle (window pixels)
 
 std::vector<Row> page_rows() {
     std::vector<Row> r;
@@ -184,25 +191,6 @@ std::vector<Row> page_rows() {
         for (const std::string& line : g_import_status) r.push_back({Kind::Note, line});
         break;
     case kCheats: {
-        if (g_unit_mode) {   // the unit picker
-            const int pages = std::max(1, (static_cast<int>(g_units.size()) + kUnitsPerPage - 1) / kUnitsPerPage);
-            g_unit_page = std::clamp(g_unit_page, 0, pages - 1);
-            r.push_back({Kind::Header, "Max a unit's level   (page " + std::to_string(g_unit_page + 1) + " / " +
-                                           std::to_string(pages) + ")"});
-            if (g_units.empty()) r.push_back({Kind::Note, "No units yet (the list updates when the game saves)."});
-            for (int i = g_unit_page * kUnitsPerPage; i < std::min(static_cast<int>(g_units.size()), (g_unit_page + 1) * kUnitsPerPage); ++i) {
-                const auto& u = g_units[static_cast<std::size_t>(i)];
-                std::string text = u.name + "   Lv " + std::to_string(u.level);
-                if (u.max_level > 0) text += " / " + std::to_string(u.max_level);
-                r.push_back({Kind::Button, text, false, Act::UnitPick, u.id});
-            }
-            if (!g_cmd_status.empty()) r.push_back({Kind::Note, g_cmd_status});
-            Row nav{Kind::Segments, "", false, Act::None};
-            nav.segs = {"< Prev", "Next >", "Back"};
-            nav.act = Act::UnitPrev;   // segment 0 prev, 1 next, 2 back (see apply_locked)
-            r.push_back(nav);
-            break;
-        }
         r.push_back({Kind::Header, "Stamina"});
         Row ap{Kind::Segments, "", false, Act::InfiniteSt};
         ap.segs = {"Infinite ST", "Normal"};
@@ -384,11 +372,113 @@ void render_panel() {
     publish(px, w, h, g_px, g_py);
 }
 
+std::string fit_text(int size, const std::string& s, float width) {
+    if (measure(size, s) <= width) return s;
+    auto cps = java::utf8_decode(s);
+    while (!cps.empty()) {
+        cps.pop_back();
+        const std::string t = java::utf8_encode(cps) + "...";
+        if (measure(size, t) <= width) return t;
+    }
+    return "...";
+}
+
+int unit_pages() { return std::max(1, (static_cast<int>(g_units.size()) + kUnitsPerPage - 1) / kUnitsPerPage); }
+
+// A bordered box in an image (window-pixel coordinates inside it).
+void frame_box(Img& px, int w, int h, float x0, float y0, float x1, float y1, std::uint32_t border, std::uint32_t inside, int t) {
+    fill(px, w, h, static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(x1), static_cast<int>(y1), border);
+    fill(px, w, h, static_cast<int>(x0) + t, static_cast<int>(y0) + t, static_cast<int>(x1) - t, static_cast<int>(y1) - t, inside);
+}
+
+void render_unit_dialog() {
+    const float k = g_k;
+    g_dw = std::min(static_cast<float>(g_pw) - 60 * k, 1120 * k);
+    g_dh = std::min(static_cast<float>(g_ph) - 60 * k, 780 * k);
+    g_dx = (static_cast<float>(g_pw) - g_dw) / 2;
+    g_dy = (static_cast<float>(g_ph) - g_dh) / 2;
+    const int w = static_cast<int>(g_dw), h = static_cast<int>(g_dh), t = std::max(1, static_cast<int>(2 * k));
+    Img px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+    boxed(px, w, h, kPanel, kGold, t);
+    g_dlg_hits.clear();
+    const float pad = 26 * k;
+    const int title_fs = static_cast<int>(36 * k), name_fs = static_cast<int>(24 * k), fs = static_cast<int>(22 * k);
+    text(px, w, h, pad, pad, title_fs, "Max a unit's level", kTitle);
+    // close (x)
+    const float cs = 52 * k, cx0 = static_cast<float>(w) - pad - cs, cy0 = pad - 8 * k;
+    frame_box(px, w, h, cx0, cy0, cx0 + cs, cy0 + cs, 0x3A2C4E, kButton, t);
+    const float xw = measure(static_cast<int>(34 * k), "\xC3\x97");
+    text(px, w, h, cx0 + (cs - xw) / 2, cy0 + (cs - 34 * k) / 2 - 2 * k, static_cast<int>(34 * k), "\xC3\x97", kText);
+    g_dlg_hits.push_back({cx0, cy0, cx0 + cs, cy0 + cs, 3, 0});
+    float y = pad + title_fs + 12 * k;
+    std::string sub = "Click a unit to raise it to its highest evolution and Lv 80.";
+    if (!g_units.empty()) sub = std::to_string(g_units.size()) + " units.   " + sub;
+    text(px, w, h, pad, y, fs, sub, kDim);
+    y += fs + 22 * k;
+    // the grid
+    const float footer = 64 * k, status_h = 40 * k, gap = 12 * k;
+    const float gy1 = static_cast<float>(h) - pad - footer - status_h;
+    const float cw = (static_cast<float>(w) - 2 * pad - (kGridCols - 1) * gap) / kGridCols;
+    const float ch = (gy1 - y - (kGridRows - 1) * gap) / kGridRows;
+    const int pages = unit_pages();
+    g_unit_page = std::clamp(g_unit_page, 0, pages - 1);
+    if (g_units.empty()) {
+        const std::string msg = g_dlg_status.empty() ? "No units." : g_dlg_status;
+        text(px, w, h, (static_cast<float>(w) - measure(fs, msg)) / 2, (y + gy1) / 2 - fs / 2.0f, fs, msg, kText);
+    }
+    static const std::string kRe = "\xEF\xBC\x88Re\xEF\xBC\x89";   // "(Re)" the game patch adds to Regenerate versions
+    for (int i = 0; i < kUnitsPerPage; ++i) {
+        const int idx = g_unit_page * kUnitsPerPage + i;
+        if (idx >= static_cast<int>(g_units.size())) break;
+        const app::bridge::Unit& u = g_units[static_cast<std::size_t>(idx)];
+        const float x0 = pad + static_cast<float>(i % kGridCols) * (cw + gap);
+        const float y0 = y + static_cast<float>(i / kGridCols) * (ch + gap);
+        const bool maxed = u.level >= 80, pending = u.id == g_pending_unit;
+        frame_box(px, w, h, x0, y0, x0 + cw, y0 + ch, pending ? kTitle : maxed ? kGold : 0x3A2C4E, pending ? kHilite : kButton, t);
+        std::string name = u.name, tag;
+        if (name.size() > kRe.size() && name.compare(name.size() - kRe.size(), kRe.size(), kRe) == 0) {
+            name.resize(name.size() - kRe.size());
+            tag = "Re   ";
+        }
+        const float tx = x0 + 14 * k, ty = y0 + (ch - name_fs - fs - 10 * k) / 2;
+        text(px, w, h, tx, ty, name_fs, fit_text(name_fs, name, cw - 28 * k), kTextOn);
+        std::string line = pending ? "Maxing..." : maxed ? "Lv 80   MAX" : "Lv " + std::to_string(u.level) + " / " + std::to_string(u.max_level);
+        text(px, w, h, tx, ty + name_fs + 10 * k, fs, tag + line, maxed && !pending ? kGold : kDim);
+        g_dlg_hits.push_back({x0, y0, x0 + cw, y0 + ch, 0, u.id});
+    }
+    // status line, then  [<]  Page n / m  [>]
+    if (!g_dlg_status.empty() && !g_units.empty())
+        text(px, w, h, pad, gy1 + 10 * k, fs, fit_text(fs, g_dlg_status, static_cast<float>(w) - 2 * pad), kText);
+    const float fy0 = static_cast<float>(h) - pad - footer + 8 * k, fy1 = static_cast<float>(h) - pad;
+    const float bw = 150 * k;
+    const bool can_prev = g_unit_page > 0, can_next = g_unit_page + 1 < pages;
+    const int arrow_fs = static_cast<int>(26 * k);
+    auto nav_button = [&](float x0, const std::string& label, bool enabled, int kind) {
+        frame_box(px, w, h, x0, fy0, x0 + bw, fy1, enabled ? kGold : 0x3A2C4E, kButton, t);
+        const float lw = measure(arrow_fs, label);
+        text(px, w, h, x0 + (bw - lw) / 2, fy0 + (fy1 - fy0 - arrow_fs) / 2, arrow_fs, label, enabled ? kTextOn : kDim);
+        if (enabled) g_dlg_hits.push_back({x0, fy0, x0 + bw, fy1, kind, 0});
+    };
+    nav_button(pad, "\xE2\x97\x80  Prev", can_prev, 1);
+    nav_button(static_cast<float>(w) - pad - bw, "Next  \xE2\x96\xB6", can_next, 2);
+    const std::string page = "Page " + std::to_string(g_unit_page + 1) + " / " + std::to_string(pages);
+    text(px, w, h, (static_cast<float>(w) - measure(fs, page)) / 2, fy0 + (fy1 - fy0 - fs) / 2, fs, page, kText);
+    publish(px, w, h, g_dx, g_dy);
+}
+
+void close_unit_dialog() {
+    g_unit_dialog = false;
+    g_pending_unit = 0;
+    g_dlg_status.clear();
+    g_dirty = true;
+}
+
 void render_locked() {
     window::drawable_size(&g_pw, &g_ph);
     g_fs = window::fullscreen();
     g_k = std::clamp(static_cast<float>(g_ph) / 1080.0f, 0.7f, 2.5f);
-    if (g_open) render_panel();
+    if (g_open && g_unit_dialog) render_unit_dialog();
+    else if (g_open) render_panel();
     else render_button();
 }
 
@@ -476,34 +566,23 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         LOG_I("settings: %s %s", r.act == Act::NoRandomGacha ? "no random gacha" : "infinite ST", seg == 0 ? "on" : "off");
         break;
     case Act::MaxAll:
+        if (g_cmd_seq > 0) return;   // one command at a time
         g_cmd_seq = app::bridge::send("max_all");
+        g_cmd = Cmd::MaxAll;
         g_cmd_status = g_cmd_seq ? "Maxing every unit..." : "";
         g_dirty = true;
         return;
-    case Act::UnitList:   // the game writes a fresh list; it is loaded when it answers (tick)
+    case Act::UnitList:   // opens the unit picker; the game writes a fresh list, loaded when it answers (tick)
         g_units = app::bridge::units();
-        g_unit_mode = true;
+        g_unit_dialog = true;
         g_unit_page = 0;
-        g_cmd_seq = app::bridge::send("list_units");
-        g_cmd_status = "Loading your units...";
-        g_dirty = true;
-        return;
-    case Act::UnitPick: {
-        g_cmd_seq = app::bridge::send("max_unit " + std::to_string(r.arg));
-        std::string name;
-        for (const auto& u : g_units)
-            if (u.id == r.arg) name = u.name;
-        g_cmd_status = g_cmd_seq ? "Maxing " + name + "..." : "";
-        g_dirty = true;
-        return;
-    }
-    case Act::UnitPrev:   // the picker's navigation row: < Prev | Next > | Back
-        if (seg == 0) g_unit_page = std::max(0, g_unit_page - 1);
-        else if (seg == 1) ++g_unit_page;
-        else if (seg == 2) {
-            g_unit_mode = false;
-            g_cmd_status.clear();
+        g_pending_unit = 0;
+        g_dlg_status = "Loading your units...";
+        if (g_cmd_seq == 0) {
+            g_cmd_seq = app::bridge::send("list_units");
+            g_cmd = Cmd::ListUnits;
         }
+        LOG_I("settings: unit picker opened");
         g_dirty = true;
         return;
     case Act::ImportSave:
@@ -513,7 +592,7 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         return;
     case Act::Close:
         g_open = false;
-        g_dirty = true;
+        close_unit_dialog();
         return;
     default:
         return;
@@ -609,9 +688,15 @@ void tick() {
         g_cmd_poll = 0;
         const std::string answer = app::bridge::result(g_cmd_seq);
         if (!answer.empty()) {
-            g_cmd_status = answer;
+            if (g_cmd == Cmd::MaxAll) {
+                g_cmd_status = answer;
+            } else {   // the unit picker's list / max: reload the list the game rewrote
+                g_units = app::bridge::units();
+                g_dlg_status = g_cmd == Cmd::MaxUnit ? answer : "";
+                g_pending_unit = 0;
+            }
             g_cmd_seq = 0;
-            if (g_unit_mode) g_units = app::bridge::units();
+            g_cmd = Cmd::None;
             g_dirty = true;
         }
     }
@@ -635,6 +720,33 @@ bool on_click(int action, float px, float py) {
         return on_button;
     }
     if (action != 1) return true;   // the menu is modal: presses go nowhere else
+    if (g_unit_dialog) {
+        if (px < g_dx || px >= g_dx + g_dw || py < g_dy || py >= g_dy + g_dh) {
+            close_unit_dialog();   // a click outside: back to the Cheats page
+            return true;
+        }
+        const float rx = px - g_dx, ry = py - g_dy;
+        for (const DlgHit& h : g_dlg_hits) {
+            if (rx < h.x0 || rx >= h.x1 || ry < h.y0 || ry >= h.y1) continue;
+            if (h.kind == 3) {
+                close_unit_dialog();
+            } else if (h.kind == 1 || h.kind == 2) {
+                g_unit_page = std::clamp(g_unit_page + (h.kind == 1 ? -1 : 1), 0, unit_pages() - 1);
+                g_dirty = true;
+            } else if (g_cmd_seq == 0) {   // a unit: max it (one at a time)
+                std::string name;
+                for (const auto& u : g_units)
+                    if (u.id == h.id) name = u.name;
+                g_cmd_seq = app::bridge::send("max_unit " + std::to_string(h.id));
+                g_cmd = Cmd::MaxUnit;
+                g_pending_unit = g_cmd_seq ? h.id : 0;
+                g_dlg_status = g_cmd_seq ? "Maxing " + name + "..." : "";
+                g_dirty = true;
+            }
+            break;
+        }
+        return true;
+    }
     const bool inside = px >= g_px && px < g_px + g_pwid && py >= g_py && py < g_py + g_phgt;
     if (!inside) {
         g_open = false;
@@ -665,7 +777,17 @@ bool on_click(int action, float px, float py) {
 void toggle() {
     std::lock_guard lk(g_mu);
     g_open = !g_open;
+    if (!g_open) close_unit_dialog();
     g_dirty = true;
+}
+
+bool on_nav(int what) {
+    std::lock_guard lk(g_mu);
+    if (!g_open || !g_unit_dialog) return false;
+    if (what == 0) close_unit_dialog();
+    else g_unit_page = std::clamp(g_unit_page + what, 0, unit_pages() - 1);
+    g_dirty = true;
+    return true;
 }
 
 void on_display_changed() {

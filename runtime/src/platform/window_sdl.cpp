@@ -327,6 +327,9 @@ bool pump(const Handlers& h, int timeout_ms) {
                 if (h.touch) h.touch(2, gx, gy);
             }
             break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (h.menu_nav && e.wheel.y != 0) h.menu_nav(e.wheel.y > 0 ? -1 : 1);
+            break;
         case SDL_EVENT_TEXT_INPUT:
             if (g_text_input && h.text) h.text(e.text.text);
             break;
@@ -369,6 +372,23 @@ bool pump(const Handlers& h, int timeout_ms) {
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F1) {
                 if (h.menu_key) h.menu_key();
                 break;
+            }
+            if (h.menu_nav) {   // a window dialog (Settings menu unit picker) takes paging keys and Esc
+                static bool esc_taken = false;   // its Esc release must not reach the game as Back either
+                if (e.type == SDL_EVENT_KEY_UP && e.key.key == SDLK_ESCAPE && esc_taken) {
+                    esc_taken = false;
+                    break;
+                }
+                if (e.type == SDL_EVENT_KEY_DOWN) {
+                    const SDL_Keycode kc = e.key.key;
+                    const int what = kc == SDLK_LEFT || kc == SDLK_PAGEUP ? -1 : kc == SDLK_RIGHT || kc == SDLK_PAGEDOWN ? 1
+                                   : kc == SDLK_ESCAPE && !e.key.repeat                                         ? 0
+                                                                                                                 : 2;
+                    if (what != 2 && h.menu_nav(what)) {
+                        if (what == 0) esc_taken = true;
+                        break;
+                    }
+                }
             }
             if (e.key.repeat || !h.key) break;
             if (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_BACKSPACE)

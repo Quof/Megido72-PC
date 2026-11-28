@@ -100,8 +100,10 @@ at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. th
   starter summon and the ticket summons are unchanged. "Normal summons" restores the game's banners.
 - **Cheats > Infinite ST**: stamina is never spent (the gauge stays full).
 - **Cheats > Max all unit levels / Max a unit's level...** (while playing): highest evolution (★6,
-  limit break 4) and Lv 80, through the game's own evolve / exp functions; the unit picker lists the
-  player's Megido. Not during battles (the command waits until the battle ends).
+  limit break 4) and Lv 80, through the game's own evolve / exp functions. "Max a unit's level..."
+  opens a dialog over the window with the player's Megido, 16 cards a page (name, Lv / cap): flip
+  with Prev / Next, the mouse wheel or Left / Right; click a card to max that unit; Esc, × or a click
+  outside closes it. Not during battles (the command waits until the battle ends).
 
 The menu talks to the game patch through small files in the slot's save area (`m72_options.txt`,
 `m72_command.txt` / `m72_result.txt`, `m72_units.txt`, `m72_free_pulls.txt`; `src/app/game_bridge.*`).

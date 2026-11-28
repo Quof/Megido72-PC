@@ -20,6 +20,9 @@ std::string background_path(const std::string& setting);
 void tick();                                       // main thread
 bool on_click(int action, float px, float py);     // window pixels; true = consumed (not for the game)
 void toggle();                                     // F1
+// Mouse wheel / arrow keys / Esc while a menu dialog (the unit picker) is open: what = -1 previous
+// page, +1 next page, 0 close. True = consumed (not for the game).
+bool on_nav(int what);
 void on_display_changed();                         // F11 / Alt+Enter: remember fullscreen
 
 // The settings in effect now: the session's settings plus what the player changed in the menu.
