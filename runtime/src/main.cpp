@@ -122,6 +122,16 @@ std::vector<std::pair<std::string, bool>> setup_steps(bool apk, bool data) { ret
 // A message in the window with an OK button.
 void tell(const std::string& heading, const std::string& text) { lu::ask({heading, text, {}, {"OK"}}); }
 
+// After a picker returned nothing: if it could not even open (a Linux desktop without a file chooser),
+// say so, instead of asking the same question again.
+void tell_if_no_picker() {
+    if (window::last_dialog_error().empty()) return;   // (the reason is in the log)
+    tell("The file chooser could not be opened",
+         "This system has no file chooser for programs (on Linux: xdg-desktop-portal or zenity).\n\n"
+         "Put the APK and the offline data (or links to them) in this program's folder, up to two folders "
+         "deep: they are then found automatically.");
+}
+
 const char* part_role(gf::Part p) {
     return p == gf::kPartBase ? "the main APK" : p == gf::kPartLib ? "the game's program code" : "the music and other assets";
 }
@@ -152,7 +162,10 @@ std::string complete_package(std::string package) {
         if (r == 1) return "";
         const fs::path first = from_utf8(gf::first_path(package));
         const std::string p = window::pick_file("Select " + name, "APK file", "apk", to_utf8(first.parent_path()));
-        if (p.empty()) continue;
+        if (p.empty()) {
+            tell_if_no_picker();
+            continue;
+        }
         if (!(gf::parts_in(p) & part)) {
             tell("Wrong file", "This is not " + name + " from Megido 72 version 2.0.1.");
             continue;
@@ -175,7 +188,10 @@ std::string ask_package(const std::string& start_dir, const std::string& partial
             return "";
         const std::string p = window::pick_file("Select the Megido 72 APK or XAPK (version 2.0.1)", "Megido 72 APK / XAPK",
                                                 "xapk;apks;apkm;apk", start_dir);
-        if (p.empty()) continue;
+        if (p.empty()) {
+            tell_if_no_picker();
+            continue;
+        }
         const std::string done = complete_package(p);
         if (done == "quit") return "";
         if (!done.empty()) return done;
@@ -190,7 +206,10 @@ std::string ask_data(const std::string& start_dir) {
                      {"Select offline data", "Quit"}}) != 0)
             return "";
         const std::string p = window::pick_folder("Select the offline data (Android/data/com.dena.a12021245/files)", start_dir);
-        if (p.empty()) continue;
+        if (p.empty()) {
+            tell_if_no_picker();
+            continue;
+        }
         std::string files;
         const std::string why = gf::check_data(p, &files);
         if (why.empty()) return files;
@@ -213,7 +232,10 @@ bool ask_save(const std::string& saves, const std::string& start_dir, app::slots
             return true;
         }
         const std::string p = window::pick_folder("Select your save data (com.dena.a12021245/files from your phone)", start_dir);
-        if (p.empty()) continue;
+        if (p.empty()) {
+            tell_if_no_picker();
+            continue;
+        }
         std::string files;
         std::string why = gf::check_save(p, &files);
         if (why.empty()) why = app::slots::import_save(saves, files, &slot);

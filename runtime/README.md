@@ -16,13 +16,26 @@ with only the H.264/AAC decoders and the MP4 demuxer would cut the ~180 MB of DL
 
 ### Linux
 Needs GCC ≥ 12 or Clang ≥ 15, CMake ≥ 3.24, Ninja, and Boost headers (`libboost-dev`, or the
-extracted release in `../tools/boost`). Optional, for movies: pkg-config + FFmpeg development
-packages (`libavformat-dev libavcodec-dev libswscale-dev libswresample-dev`).
+extracted release in `../tools/boost`), plus the headers SDL builds its X11 / Wayland / audio
+support against (it loads those libraries at run time, so the program runs without any of them
+installed). On Ubuntu 22.04 (CMake 3.22 there is too old: use Kitware's release):
 ```sh
-./build.sh             # -> build-linux/m72host
+sudo apt install g++-12 ninja-build pkg-config libasound2-dev libpulse-dev libpipewire-0.3-dev \
+  libjack-dev libsndio-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+  libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgles2-mesa-dev libegl1-mesa-dev \
+  libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev liburing-dev
+CC=gcc-12 CXX=g++-12 ./build.sh Release      # -> build-linux/m72host
 ```
-_Not yet verified on Linux (no WSL2/CI on the dev machine yet); the code has no Windows-only parts
-outside `src/platform/win32`._
+Movies: the BtbN FFmpeg build `ffmpeg-n8.1-latest-linux64-lgpl-shared-8.1` extracted in
+`../tools/ffmpeg` is linked and its five libraries are copied to `build-linux/lib/` (the executable's
+RPATH is `$ORIGIN/lib`); without it, the system's FFmpeg via pkg-config (`libavformat-dev
+libavcodec-dev libswscale-dev libswresample-dev`); without either, movies are skipped. libstdc++
+and libgcc are linked statically (`M72_STATIC_CXX_RUNTIME`), so the executable only needs the
+glibc it was built against or newer.
+
+Verified (2026-11-28) in an Ubuntu 22.04 VM (QEMU on Windows: `../tools/qemu`, `../tools/vm`):
+boot, title, prologue battle, opening movie, sound (PulseAudio), X11 and Wayland, the file chooser
+(zenity), phone save import, Trash; and the release package on Arch Linux (glibc 2.44, Mesa 26.3).
 
 ### Windows release package
 An optimized build (`-O3`, no debug info) in `build-release`, then the portable zip:
@@ -38,6 +51,19 @@ and `LICENSES\` (`packaging/THIRD_PARTY_NOTICES.txt` + each component's license)
 saves, settings or logs; the script refuses to zip if any file contains this PC's paths or user
 name. The version comes from `project(... VERSION ...)` in `CMakeLists.txt`.
 
+### Linux release package
+A Release build on **Ubuntu 22.04** (its glibc 2.35 is the oldest the package then needs: Ubuntu
+22.04+, Debian 12+, Fedora 36+, Arch, ...), with the BtbN FFmpeg in `../tools/ffmpeg` (see above).
+Copy `build-linux/m72host` and `build-linux/lib/` into a folder on Windows (e.g.
+`build-linux-release`), then:
+```powershell
+..\tools\venv\Scripts\python.exe ..\tools\scripts\make_release.py build-linux-release
+```
+The script sees the ELF `m72host` and makes `..\release\Megido72-PC-<version>-linux-x64\` and its
+`.tar.gz` (executable bits kept, no owner names): `Megido72` (stripped with llvm-strip), `lib/` (the
+FFmpeg libraries), `assets/`, `README.txt` (`packaging/README-linux.txt`) and `LICENSES/`, with the
+same personal-data check.
+
 ## Run
 Each player uses **their own copy** of the game, two components: **the APK** (Megido 72 **2.0.1**,
 the offline version: the XAPK or its APKs, see below) and **the offline data**, the game data folder
@@ -47,7 +73,9 @@ from their phone (`Android/data/com.dena.a12021245/files`, ~6 GB). Neither is ev
 APK and the offline data next to it (or in subfolders up to two levels down, e.g.
 `com.dena.a12021245/files`): they are found automatically. Otherwise the first start asks for them
 in the window ("The game needs two components to run: the APK and the offline data. Please select
-the location of the APK." / "... of the offline data.", then the Windows file / folder picker) and
+the location of the APK." / "... of the offline data.", then the system's file / folder picker;
+on Linux that needs xdg-desktop-portal or zenity, else the window says to put the files next to
+the program) and
 remembers them in `settings.ini` (`game_package`, `game_data`; delete those lines to choose again).
 The first start then offers to **import save data from your phone** (choose the phone's `files`
 folder, usually the offline data folder itself) or **Skip** to start a new game. The XAPK's APKs are compressed
