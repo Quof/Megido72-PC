@@ -1,0 +1,32 @@
+Third-party software in Megido 72 for PC
+=========================================
+
+The full license texts are in this folder.
+
+Component          Used for                         License             File
+-----------------  -------------------------------  ------------------  ----------------------------
+SDL 3.4            window, OpenGL ES, input         zlib                SDL.txt
+  (hidapi)         controllers (part of SDL)        BSD-3-Clause        SDL-hidapi.txt
+dynarmic           ARM64 -> x64 recompiler          0BSD                dynarmic.txt
+  fmt                                               MIT                 fmt.txt
+  mcl                                               MIT                 mcl.txt
+  robin-map                                         MIT                 robin-map.txt
+  zydis / zycore   x64 decoding                     MIT                 zydis.txt, zycore.txt
+  xbyak            x64 code generation              BSD-3-Clause        xbyak.txt
+Boost (headers)    used by dynarmic                 BSL-1.0             boost.txt
+miniz              reading APK / XAPK files         MIT                 miniz.txt
+stb (image,        images, screenshots, text        Public domain/MIT   stb.txt
+  image_write,
+  truetype)
+FFmpeg 8.1         movie playback                   LGPL-3.0            FFmpeg.txt
+M PLUS 1p (subset) the program's own UI font        SIL OFL 1.1         M_PLUS_1p_OFL.txt
+
+FFmpeg is included unmodified as separate shared libraries (avcodec-62.dll, avformat-62.dll,
+avutil-60.dll, swresample-6.dll, swscale-9.dll): the LGPL "win64-lgpl-shared" build of FFmpeg
+n8.1 by BtbN (https://github.com/BtbN/FFmpeg-Builds). Its source code is available from
+https://ffmpeg.org/download.html (release n8.1, https://git.ffmpeg.org/ffmpeg.git) and the build
+scripts from https://github.com/BtbN/FFmpeg-Builds. You may replace these DLLs with your own
+compatible build.
+
+The game itself (Megido 72, © DeNA / Media.Vision) is not included and is not covered by any of
+these licenses; each player uses their own copy.

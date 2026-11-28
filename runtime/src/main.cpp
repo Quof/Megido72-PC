@@ -352,7 +352,7 @@ int main(int argc, char** argv) {
 
     log_open(opt.log_path.c_str());
     log_set_echo(true);
-    LOG_I("m72host 0.3 — stage %s", opt.stage.c_str());
+    LOG_I("m72host %s — stage %s", M72_VERSION, opt.stage.c_str());
     LOG_I("home: %s%s", home.c_str(), dev_root.empty() ? "" : " (development checkout)");
     const bool interactive = boot.window && opt.stage == "boot";
     java::set_ui_font(exe_dir + "/assets/ui_font.ttf");   // the launcher / dialog / Settings menu font

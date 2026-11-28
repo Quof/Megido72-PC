@@ -24,6 +24,20 @@ packages (`libavformat-dev libavcodec-dev libswscale-dev libswresample-dev`).
 _Not yet verified on Linux (no WSL2/CI on the dev machine yet); the code has no Windows-only parts
 outside `src/platform/win32`._
 
+### Windows release package
+An optimized build (`-O3`, no debug info) in `build-release`, then the portable zip:
+```powershell
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "-DBOOST_ROOT=..\tools\boost\boost-1.92.0"
+cmake --build build-release --parallel
+..\tools\venv\Scripts\python.exe ..\tools\scripts\make_release.py
+```
+(with the llvm-mingw, CMake and Ninja folders from `..\tools` on `PATH`, as `build.ps1` sets them).
+Output: `..\release\Megido72-PC-<version>-windows-x64\` and its `.zip`: `Megido72.exe` (the stripped
+`m72host.exe`), the five FFmpeg DLLs, `assets\`, the player `README.txt` (`packaging/README.txt`)
+and `LICENSES\` (`packaging/THIRD_PARTY_NOTICES.txt` + each component's license). No game files,
+saves, settings or logs; the script refuses to zip if any file contains this PC's paths or user
+name. The version comes from `project(... VERSION ...)` in `CMakeLists.txt`.
+
 ## Run
 Each player uses **their own copy** of the game, two components: **the APK** (Megido 72 **2.0.1**,
 the offline version: the XAPK or its APKs, see below) and **the offline data**, the game data folder

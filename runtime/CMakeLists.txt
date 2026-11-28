@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(m72host VERSION 0.1.0 LANGUAGES C CXX)
+project(m72host VERSION 0.4.0 LANGUAGES C CXX)
 
 # m72host — native Windows/Linux runtime for Megido 72 (offline build 2.0.1).
 # Runs the game's original ARM64 libgk.so under dynarmic (ARM64 -> x86-64 JIT) and implements every
@@ -143,6 +143,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gen/m72_patches.inc.tmp" "R\"M72PY(${M72
 configure_file("${CMAKE_CURRENT_BINARY_DIR}/gen/m72_patches.inc.tmp" "${CMAKE_CURRENT_BINARY_DIR}/gen/m72_patches.inc" COPYONLY)
 target_include_directories(m72host PRIVATE src third_party/miniz third_party/stb "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(m72host PRIVATE SDL3::SDL3-static)
+target_compile_definitions(m72host PRIVATE M72_VERSION="${PROJECT_VERSION}")
 set_source_files_properties(third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "-w")
 target_link_libraries(m72host PRIVATE dynarmic)
 

@@ -41,3 +41,6 @@ __pycache__/
 *.pyc
 .vs/
 .vscode/
+
+# ---- release packages (tools/scripts/make_release.py)
+/release/
