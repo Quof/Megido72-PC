@@ -30,5 +30,11 @@ void push_input(const InputEvent& e);     // thread-safe; wakes loopers
 void set_screen_size(int w, int h);
 int screen_width();
 int screen_height();
+// The host's game coordinates (design space): 720x1280, or W x 1280 in widescreen. Screen pixels =
+// design * screen_height() / 1280 on both axes.
+void set_design_size(int w, int h);
+int design_width();
+int design_height();
+float screen_per_design();
 
 }  // namespace m72::ndk

@@ -107,10 +107,12 @@ at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. th
 
 **Test modes** (both on by default):
 - **Gameplay > No Random Gacha**: the Summon screen's two banners become one banner whose 10-pull is
-  free: one per completed main-story chapter (12) or event (105 re-run events; the story end
-  quests cleared), counted from the save, so an imported save gets its pulls at once ("あと N 回" on
-  the button). Each 10-pull gives 3 summonable Megido the player doesn't own and 7 summonable orbs
-  they don't own (once they own them all: random Megido / orbs at the normal rates). The tutorial's
+  free: one per completed main-story area (the numbered places on the quest map, 130 in all, 8–12
+  per chapter; done = the clear flag of the area's last normal quest, which also opens the next
+  area) or event (105 re-run events; the story end quests cleared), counted from the save, so an
+  imported save gets its pulls at once ("あと N 回" on the button). Each 10-pull gives 3 summonable
+  Megido the player doesn't own and 7 summonable orbs they don't own (200 summonable Megido, so all
+  of them by about area 67; after that random Megido / orbs at the normal rates). The tutorial's
   starter summon and the ticket summons are unchanged. "Normal summons" restores the game's banners.
 - **Gameplay > No Overleveling Bosses (Hard Mode)** (off by default): in every quest with a recommended
   level (推奨Lv in the quest popup, `gk_quest_info.recommended_level`), units above it fight at that
@@ -118,12 +120,90 @@ at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. th
   orbs and 霊宝 stay, units below it are unchanged. Like the game's own level-limit quests, only the
   battle's copy of each unit changes. Quest, dungeon, tower, raid and interstellar battles; not
   colosseum, replays or mock battles.
+- **Gameplay > Event order** (Original by default; `event_order = story|original`): "Story order"
+  lists the permanent events (base camp > 常設イベント, and the 東方編 tab) in the main story's
+  timeline instead of release order, and each one opens once the main-story chapter it comes after
+  is cleared. Order and chapters come from a community timeline spreadsheet (its 常設EV時系列 tab,
+  100 events; names matched through its 実装＆開催順 tab): a chapter column opens when that chapter
+  is cleared (6章1節 at 52-4); 2章途中 at 13-4, where the game's own hint for プルフラス points (5 of
+  chapter 2's 8 areas), so 1章途中 at 5-4; the anniversary / Megido Day events after 10章 or 11章 as
+  that sheet lists each; 東方編 after 6章; ソロモン王との出会い①–④ with the 3章 events (the sheet has
+  them before 6章 with some later topics; moved at the user's request); ソロモン王に花束を and the
+  不確定 (timeline uncertain) column after 12章. The lock is a lock=1 row in the game's own unlock list
+  (`gk_special_event_memorial_unlock_info`), so a locked event is greyed out, tapping it says
+  「…」は、メインクエスト 5章をクリアすると開放されます。, and "where to get this item" lists leave its
+  quests disabled; the game's own locks (逃走編 after 悪夢編, each 東方編 part after the previous one)
+  still apply. Events the save has already started stay open. The two events without a story
+  (メギトレ 鉄壁編, 緊急討伐イベント) stay open after the others; the April Fools tab is unchanged.
+  Applies the next time the event list opens (game patch section 13).
+- **Gameplay > Widescreen** (off by default; applies at the next start; `--widescreen on|off` for one
+  run): the game fills the whole window instead of a portrait picture. The game gets a landscape
+  screen of the window's shape (render resolution: the same pixel count as the portrait one at the
+  chosen scale, e.g. 3840×2160 at 3× in 16:9, or the window's size with Match; host design space
+  1280 high, as wide as the window's shape). The game has its own layout for screens wider than tall
+  (`uiutl.isFakeLandscape`, as on a tablet): menus in a 3:4 column in the middle (a little wider than
+  portrait, text not stretched), 3D cameras and the UI camera as wide as the screen, and two black
+  sprites over everything outside the column (`sprite_ScreenOut_L/R`). The game patch (section 12)
+  drops those sprites, so 3D scenes (home, quest map, dungeons, battles) show what is beside the
+  column, and fills in the rest: story backgrounds (4:1 panoramas the story camera pans over) fade
+  into black at their ends and bottom; story characters stay hidden until the story camera reaches
+  them (some of them would be in the portrait view), then fade in; full-screen 2D menu backgrounds
+  (joints named like `bg`, as tall as the screen; the title artwork) are shown whole, fading into
+  black at their sides with black beyond; popup dark layers (`*black*` planes) cover the screen; the
+  wish list drawer sits at the screen's right edge. The fades are stacks of black sprites (the game
+  has no gradient texture). The ☰ button is drawn over the game's top-right corner. The bottom
+  bands (the footer `DB_UI/button` `downframe`, and the quest maps' area panel `DB_F_OBJ/symbol`
+  `symbol_adjust_base`) end just outside the column, curling up to a straight side. The renderer
+  carries them on (`egl_gles.cpp`, "the bottom bands carried on past the column"): the patch sends
+  each band's top edge at |x| = 2 UI units, its fade and its end (`m72://widescreen-bands/...`,
+  whenever they change); just before the game copies its UI target to the screen, beyond |x| = 2 on
+  each side a curve starts on the band's edge with its slope, crests gently and lands below the
+  screen's bottom; under it every pixel takes the band's colour at |x| = 2 at the same depth below
+  the edge, from a copy of that frame's UI (rim, gradient, dimming and fades match; the panel's
+  shoulder under the footer's). The band's own curled end above the curve is covered with what is
+  just inside |x| = 2, mirrored and squeezed (seamless at the join, clear of the footer's buttons).
+  Quest maps (the world map, raid maps, ...; any UI with a map figure in a 3D showcase) end inside
+  the wider view; there the renderer puts a backdrop under the 3D scene (`egl_gles.cpp`, "a backdrop
+  for what the 3D scene leaves empty"): the game draws its 3D scene into its own render target and
+  copies it under the UI, so right after it clears that target (the first full-size target cleared
+  with colour + depth in a frame) it gets a backdrop made from the previous frame's scene, and the
+  game draws over it. Scenery covers it, see-through layers (clouds, which write depth) blend with
+  it, empty space shows it. Beside the 3:4 column (where the maps are complete) the backdrop is the
+  scenery in a band just inside the column's edge (a third of its width, so the player's figure in
+  the middle is not repeated), mirrored outwards and stretched evenly at the same height: horizon,
+  hills and fields carry on. Inside the column it is a blur (the scene halved to about 240, 60 and
+  15 pixels wide, mixed); each backdrop comes from a frame that had one, so colour spreads into
+  large empty areas there within a few frames. The game patch
+  switches it per scene (`m72://widescreen-fill/1|0` through `openURL`; reset at each scene).
+  Known gaps: other 3D scenes (battles, dungeons) get no backdrop, other UI parked just outside
+  the column may show, the loading screen and the DeNA logo stay column-wide.
 - **Cheats > Infinite ST**: stamina is never spent (the gauge stays full).
+- **Cheats > ソピア shop: Free** (off by default; `free_sopia_shop`): the ソピア交換所 (shop tab
+  `market_shelf_ougi`: 51 items, all unlimited, all paid in ソピア = item 13) takes no ソピア. Prices
+  stay on show, because the shop treats an unlimited item priced 0 as sold out; instead the shop
+  screen reads the ソピア balance as at least 99999 (so anything can be bought, in any amount the
+  quantity picker allows) and the payment is skipped: `UserData.addItem_uniqueID` with
+  `change_by='spend_sopia'`, which only this shop uses, single and まとめ買い purchases alike. The
+  save's real ソピア never changes. Applies within about a second (game patch section 15).
 - **Cheats > Max all unit levels / Max a unit's level...** (while playing): highest evolution (★6,
   limit break 4) and Lv 80, through the game's own evolve / exp functions. "Max a unit's level..."
   opens a dialog over the window with the player's Megido, 16 cards a page (name, Lv / cap): flip
   with Prev / Next, the mouse wheel or Left / Right; click a card to max that unit; Esc, × or a click
   outside closes it. Not during battles (the command waits until the battle ends).
+- **Cheats > Enable Story Mode (Skips Gameplay)** (off by default): the game's own story reader
+  instead of the game: the offline build's hub for players without an online account snapshot
+  ("ストーリーを読む", BGM, options, terms), with every main-story chapter unlocked (132 parts, 1013
+  scenes; event stories are not in it) and no battles. Normally unreachable (fresh starts get the
+  full game). While it is on the game treats the save as story-only (`common_def.isOfflineOnly`): the
+  title screen, the base camp and the quest map lead to the hub (from the hub, an idle base camp or
+  an idle main quest map the scene changes at once; elsewhere at the next trip to one of them), and a
+  new game's opening skips its battles. Nothing is written to the save for it (a new game still gets
+  its starting units); turned off, the hub goes back to the base camp (or the quest map before the
+  base camp opens). Saves that are story-only by their own flag stay in the hub.
+  Reading ahead belongs to Story Mode too: the offline build's "story open" campaign unlocks all 12
+  main chapters in the quest map's own ストーリーを読む list ("開放中！" badge). With Story Mode off
+  that campaign is switched off (`database.GK_STORY_OPEN_CAMPAIGN_CHAPTER` returns nothing), so the
+  list has only the story the player has reached, as in the original game outside the campaign.
 
 The menu talks to the game patch through small files in the slot's save area (`m72_options.txt`,
 `m72_command.txt` / `m72_result.txt`, `m72_units.txt`, `m72_free_pulls.txt`; `src/app/game_bridge.*`).
@@ -215,6 +295,33 @@ memory (via an `__import__` hook); no game file is changed.
   story viewer starts after that point, so those parts were unreachable. Fresh starts are no longer
   flagged offline-only: they play the original opening (with its "skip the tutorial?" choice) and
   continue to the quest map. Existing saves are not changed.
+* **Battles start on Manual.** The game remembers Manual / Auto / Full Auto per kind of quest
+  (`tmp_temp_battle_data`: `bAutoMode` = main story, `bAutoMode_sub`, …). At the end of the opening
+  it presets the main story to Full Auto (`UserData.initialize_first_start_end`), and the demo battle
+  (quest 1000, always Full Auto through `gk_quest_monster.full_auto_flag`) stores its mode for the
+  main story when it ends, also when replayed from the library. Neither changes the stored mode any
+  more, so a new save starts on Manual. Saves that already store Full Auto keep it until the player
+  taps the Auto button.
+* **全員強化 (power up everyone)** in the 強化 list (footer 強化 → メギド tab, between the sort button
+  and 匣強化): gives every Megido the evolution materials it can take right now, one unit after
+  another in the list's order (sort and filter as set, then any units the filter hides). Same test
+  as the unit's power-up screen (`getPresentState` = gift): only materials the player owns (nothing
+  is crafted; when stock runs out, the units listed first got it), only when the unit's level is high
+  enough, and a ★6 unit's limit-break materials only once its power-up screen offers them. A dialog
+  first says how many materials go to how many Megido, then what was given; the list, the footer
+  badge and a unit's power-up screen underneath are refreshed and the save is written. Evolving stays
+  manual. The button is a second copy of the list's header layout (`DB_UI/charaPutop2`) showing only
+  its top-right button, moved and scaled into the gap; hidden on the オーブ / 霊宝 tabs, in 匣強化
+  mode and during the power-up tutorial.
+* **Event prologues stay readable** (section 14). An event part's opening scene
+  (`gk_special_event_quest_map.first_field_episode_id`, the プロローグ) plays once, right after
+  "start this event?". The event's story list (event map → ストーリーを読む) files it first under
+  that part's first 話 (`gk_story`), but lets it be read only once the part's first quest is cleared
+  (its `unlock_flag`), and the 話 entry itself stays locked until then, so right after the opening
+  every entry was ????. It now opens, with its 話 entry, as soon as it has been played (the event's
+  `progress` for that part is past the prompt: 2 for part 1, 12 for part 2); the 話's other scenes
+  keep their own rules. Wraps `SpecialEvent002QuestField.getEpisodeList` (the list is built once per
+  visit and cached).
 
 ### Gameplay sweep (testing)
 `patches/debug/sweep.py` visits destinations one by one from inside the game (scene changes, then

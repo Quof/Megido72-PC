@@ -57,9 +57,13 @@ Settings load_settings(const std::string& path) {
         else if (k == "msaa") s.msaa = std::max(0, std::min(8, std::atoi(v.c_str())));
         else if (k == "fps") s.fps = v == "display" ? 0 : std::max(30, std::min(240, std::atoi(v.c_str())));
         else if (k == "render_scale") s.render_scale = v == "match" ? 0.0f : std::max(1.0f, std::min(3.0f, static_cast<float>(std::atof(v.c_str()))));
+        else if (k == "widescreen") s.widescreen = v == "1" || v == "yes" || v == "true";
         else if (k == "no_random_gacha") s.no_random_gacha = !(v == "0" || v == "no" || v == "false");
         else if (k == "infinite_st") s.infinite_st = !(v == "0" || v == "no" || v == "false");
         else if (k == "hard_mode") s.hard_mode = v == "1" || v == "yes" || v == "true";
+        else if (k == "event_order") s.story_event_order = v == "story";
+        else if (k == "story_mode") s.story_mode = v == "1" || v == "yes" || v == "true";
+        else if (k == "free_sopia_shop") s.free_sopia_shop = v == "1" || v == "yes" || v == "true";
     }
     LOG_I("settings: %s", path.c_str());
     return s;
@@ -82,18 +86,25 @@ void save_settings(const std::string& path, const Settings& s) {
                  "cursor_speed = %s        # controller cursor: slow, normal, fast\n"
                  "msaa = %d                  # anti-aliasing: 0 (off), 2, 4, 8 samples\n"
                  "fps = %s                  # 30 (original), 60, 120, or display (vsync at the display's refresh rate)\n"
-                 "render_scale = %s         # match (draw at the on-screen size, sharpest text) or 1, 1.5, 2, 3 (x 720x1280); applies at start\n",
+                 "render_scale = %s         # match (draw at the on-screen size, sharpest text) or 1, 1.5, 2, 3 (x 720x1280); applies at start\n"
+                 "widescreen = %s            # yes = the game fills the whole window, landscape (test mode); applies at start\n",
                  s.window_w, s.window_h, s.fullscreen ? "yes" : "no", s.native_scale ? "native" : "fit",
                  s.background.c_str(), s.volume, s.mute ? "yes" : "no",
                  s.cursor_speed == 0 ? "slow" : s.cursor_speed == 2 ? "fast" : "normal", s.msaa,
                  s.fps == 0 ? "display" : std::to_string(s.fps).c_str(),
-                 s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str());
+                 s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str(),
+                 s.widescreen ? "yes" : "no");
     std::fprintf(f,
                  "# Test modes\n"
-                 "no_random_gacha = %s      # one summon banner: a free 10-pull (3 new Megido + 7 orbs) per completed chapter / event\n"
+                 "no_random_gacha = %s      # one summon banner: a free 10-pull (3 new Megido + 7 orbs) per completed quest map area / event\n"
                  "infinite_st = %s          # stamina (ST) is never used up\n"
-                 "hard_mode = %s             # No Overleveling Bosses: units above a quest's recommended level fight at it\n",
-                 s.no_random_gacha ? "yes" : "no", s.infinite_st ? "yes" : "no", s.hard_mode ? "yes" : "no");
+                 "hard_mode = %s             # No Overleveling Bosses: units above a quest's recommended level fight at it\n"
+                 "event_order = %s      # story = events listed in the main story's timeline, each opening once the chapter it\n"
+                 "                            # comes after is cleared (events already started stay open); original = the game's own\n"
+                 "story_mode = %s            # Story Mode: the game's story reader (every main-story chapter, no battles); the save is not changed\n"
+                 "free_sopia_shop = %s       # the Sopia shop (from the summon screen) takes no Sopia; prices stay on show\n",
+                 s.no_random_gacha ? "yes" : "no", s.infinite_st ? "yes" : "no", s.hard_mode ? "yes" : "no",
+                 s.story_event_order ? "story" : "original", s.story_mode ? "yes" : "no", s.free_sopia_shop ? "yes" : "no");
     std::fprintf(f,
                  "# Your Megido 72 files when they are not next to the program (chosen on first start; empty = search\n"
                  "# the program's folder). game_package: the 2.0.1 XAPK / APKS / APKM, a merged APK, or split APKs\n"

@@ -99,6 +99,7 @@ static void usage() {
         "  --fps 30|60|120|display   frame rate (default 60)\n"
         "  --msaa 0|2|4|8        multisample anti-aliasing (default 4)\n"
         "  --render-scale S      720x1280 x S (1, 1.5, 2, 3; default 3) or match (draw at the on-screen size)\n"
+        "  --widescreen on|off   the game fills the whole window, landscape (test mode; default: settings.ini)\n"
         "  --new-game            new game from the prologue in the \"newgame\" folder (skips the launcher)\n"
         "  --profile NAME        use save folder NAME (e.g. a throwaway one for testing; skips the launcher)\n"
         "  --fresh-save          wipe that save folder first\n"
@@ -247,7 +248,7 @@ int main(int argc, char** argv) {
     app::BootOptions boot;
     bool fresh = false, new_game = false;
     std::string profile, slot_id, cli_game, cli_data;
-    std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa;
+    std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa, cli_widescreen;
     int cli_mute = -1;   // -1: settings.ini
     std::vector<std::string> launcher_script;
     platform::attach_parent_console();
@@ -277,6 +278,7 @@ int main(int argc, char** argv) {
         else if (a == "--fps") cli_fps = next();
         else if (a == "--msaa") cli_msaa = next();
         else if (a == "--render-scale") cli_render_scale = next();
+        else if (a == "--widescreen") cli_widescreen = next();
         else if (a == "--launcher-script") {
             const std::string s = next();
             for (std::size_t p = 0; p <= s.size();) {
@@ -360,6 +362,7 @@ int main(int argc, char** argv) {
     if (!cli_msaa.empty()) boot.display.msaa = std::max(0, std::min(8, std::atoi(cli_msaa.c_str())));
     if (!cli_render_scale.empty())
         boot.display.render_scale = cli_render_scale == "match" ? 0.0f : std::max(1.0f, std::min(3.0f, static_cast<float>(std::atof(cli_render_scale.c_str()))));
+    if (!cli_widescreen.empty()) boot.display.widescreen = cli_widescreen == "on" || cli_widescreen == "yes" || cli_widescreen == "1";
 
     log_open(opt.log_path.c_str());
     log_set_echo(true);
@@ -541,8 +544,8 @@ int main(int argc, char** argv) {
     java::install(ai);
     // The game is portrait 720x1280 (its design size); its own UI scales with the screen it is given
     // (DisplayInfo: screen / design size). Fixed scales are set here; "match" is resolved once the
-    // window exists (app::run).
-    if (boot.window && boot.display.render_scale > 0) {
+    // window exists (app::run), and so is widescreen (the game takes the window's shape).
+    if (boot.window && boot.display.render_scale > 0 && !boot.display.widescreen) {
         const float k = boot.display.render_scale;
         const int rw = static_cast<int>(720 * k + 0.5f) & ~1, rh = static_cast<int>(1280 * k + 0.5f) & ~1;
         ndk::set_screen_size(rw, rh);

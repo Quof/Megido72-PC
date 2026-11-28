@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "hle/apk.h"
 #include "hle/audio.h"
+#include "hle/android_ndk.h"
 #include "hle/egl_gles.h"
 #include "hle/java_android.h"
 #include "hle/vfs.h"
@@ -49,7 +50,9 @@ struct Request {
 std::mutex g_req_mu;
 std::atomic<bool> g_active{false}, g_skip{false};
 // Skip button (game coordinates), like the phone's button in the bottom-right corner.
-constexpr float kSkipX = 510, kSkipY = 1176, kSkipW = 190, kSkipH = 74;
+// Skip button: bottom right of the game (design space; 720 wide, wider in widescreen).
+constexpr float kSkipRight = 20, kSkipY = 1176, kSkipW = 190, kSkipH = 74;
+float skip_x() { return static_cast<float>(ndk::design_width()) - kSkipRight - kSkipW; }
 
 fs::path from_utf8(const std::string& s) {
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
@@ -99,7 +102,7 @@ void show_skip_button() {
     o.w = iw;
     o.h = ih;
     o.version = 1;
-    o.x = kSkipX;
+    o.x = skip_x();
     o.y = kSkipY;
     o.dw = kSkipW;
     o.dh = kSkipH;
@@ -290,15 +293,16 @@ const char* run(std::vector<std::uint8_t> data, const Request& req) {
     black.backdrop = true;
     gles::set_overlay(gles::kLayerMovie, black);
     if (req.skippable) show_skip_button();
-    const float s = std::min(720.0f / static_cast<float>(vw), 1280.0f / static_cast<float>(vh));
+    const float gw = static_cast<float>(ndk::design_width()), gh = static_cast<float>(ndk::design_height());
+    const float s = std::min(gw / static_cast<float>(vw), gh / static_cast<float>(vh));
     gles::OverlayImage pic;
     pic.backdrop = true;
     pic.w = vw;
     pic.h = vh;
     pic.dw = static_cast<float>(vw) * s;
     pic.dh = static_cast<float>(vh) * s;
-    pic.x = (720.0f - pic.dw) / 2;
-    pic.y = (1280.0f - pic.dh) / 2;
+    pic.x = (gw - pic.dw) / 2;
+    pic.y = (gh - pic.dh) / 2;
     bool started = false;
     steady::time_point t0;
     std::uint64_t shown = 0;
@@ -422,7 +426,7 @@ void movie_skip() {
 }
 
 void movie_touch(int action, float gx, float gy) {
-    if (action == 1 && gx >= kSkipX && gx < kSkipX + kSkipW && gy >= kSkipY && gy < kSkipY + kSkipH) movie_skip();
+    if (action == 1 && gx >= skip_x() && gx < skip_x() + kSkipW && gy >= kSkipY && gy < kSkipY + kSkipH) movie_skip();
 }
 
 }  // namespace m72::media

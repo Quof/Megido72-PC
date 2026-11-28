@@ -460,7 +460,7 @@ void install(const AppInfo& info) {
         } else if (url.rfind("m72://tap/", 0) == 0) {   // debug scripts: tap at design coordinates X/Y
             float x = 0, y = 0;
             if (std::sscanf(url.c_str() + 10, "%f/%f", &x, &y) == 2) {
-                const float sx = static_cast<float>(ndk::screen_width()) / 720.0f, sy = static_cast<float>(ndk::screen_height()) / 1280.0f;
+                const float sx = ndk::screen_per_design(), sy = sx;
                 std::thread([x, y, sx, sy] {
                     ndk::push_input({2, 0, x * sx, y * sy, 0});
                     std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -468,6 +468,10 @@ void install(const AppInfo& info) {
                 }).detach();
                 LOG_I("debug tap at (%.0f, %.0f)", x, y);
             }
+        } else if (url.rfind("m72://widescreen-bands/", 0) == 0) {   // the game patch: the bottom bands' shoulders
+            gles::set_bands(url.substr(23));
+        } else if (url.rfind("m72://widescreen-fill/", 0) == 0) {   // the game patch: a backdrop under this scene
+            gles::set_scene_fill(url.size() > 22 && url[22] == '1');
         } else if (std::getenv("M72_NO_URL")) {
             LOG_I("openURL %s (not opened: M72_NO_URL)", url.c_str());
         } else {
@@ -482,7 +486,7 @@ void install(const AppInfo& info) {
     // ---- text box (EditBoxActivity) ----
     register_java(act + ".ShowEditBox", [](Object*, std::vector<Value>& a) {
         auto I = [&](std::size_t i) { return i < a.size() ? static_cast<int>(a[i].i) : 0; };
-        const float k = 720.0f / static_cast<float>(ndk::screen_width());   // screen -> design space
+        const float k = 1.0f / ndk::screen_per_design();   // screen -> design space
         auto S = [&](std::size_t i) { return static_cast<int>(static_cast<float>(I(i)) * k + 0.5f); };
         ui::editbox::open(S(0), S(1), S(2), S(3), arg_str(a, 4), arg_str(a, 5), I(6) > 0 ? S(6) : I(6), arg_str(a, 8), I(9));
         return Value{};

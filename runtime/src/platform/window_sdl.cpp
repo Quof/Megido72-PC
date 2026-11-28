@@ -169,6 +169,13 @@ bool create(int game_w, int game_h, const char* title, const WindowOptions& o) {
     return true;
 }
 
+void set_game_size(int game_w, int game_h) {
+    g_game_w = std::max(1, game_w);
+    g_game_h = std::max(1, game_h);
+    g_pad.x = static_cast<float>(g_game_w) / 2;
+    g_pad.y = static_cast<float>(g_game_h) / 2;
+}
+
 bool available() { return g_win != nullptr; }
 
 void destroy() {

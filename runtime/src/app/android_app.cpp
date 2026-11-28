@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <vector>
 
 #include <thread>
@@ -54,7 +55,8 @@ void callback(Runtime& r, gaddr act, int slot, std::initializer_list<std::uint64
     else guest_call(fn, {act, *extra.begin()});
 }
 
-// Host-side coordinates are the game's design space (720x1280); the game's screen may be larger.
+// Host-side coordinates are the game's design space (720x1280, or W x 1280 in widescreen: ndk's
+// design size); the game's screen may be larger.
 constexpr int kVirtualW = 720, kVirtualH = 1280;
 std::atomic<bool> g_req_quit{false}, g_req_confirm{false}, g_req_minimize{false};
 
@@ -75,10 +77,38 @@ bool confirm_quit() {
 }
 
 void touch(int action, float x, float y) {
-    const float sx = static_cast<float>(ndk::screen_width()) / kVirtualW, sy = static_cast<float>(ndk::screen_height()) / kVirtualH;
-    ndk::push_input({2, action, x * sx, y * sy, 0});
+    const float k = ndk::screen_per_design();
+    ndk::push_input({2, action, x * k, y * k, 0});
 }
 void key(int keycode, bool down) { ndk::push_input({1, down ? 0 : 1, 0, 0, keycode}); }
+
+// Widescreen (test mode): the game gets a landscape screen of the window's shape instead of the
+// portrait 720x1280 one. The game has its own layout for wide screens (uiutl.isFakeLandscape: its
+// menus in a 3:4 column, 3D cameras and the UI camera's width follow the screen's shape); the game
+// patch fills in the rest. Design space: 1280 high, as wide as the window's shape. The render
+// resolution keeps the pixel count of the portrait one at the same scale (3x: 3840x2160 at 16:9), or
+// matches the window.
+void setup_widescreen(float render_scale) {
+    int pw = 0, ph = 0;
+    window::drawable_size(&pw, &ph);
+    const float a = std::clamp(ph > 0 ? static_cast<float>(pw) / static_cast<float>(ph) : 16.0f / 9.0f, 4.0f / 3.0f, 2.4f);
+    const int dw = static_cast<int>(std::lround(1280.0f * a)) & ~1, dh = 1280;
+    ndk::set_design_size(dw, dh);
+    window::set_game_size(dw, dh);
+    int sw = 0, sh = 0;
+    if (render_scale <= 0) {
+        const window::Rect lr = window::letterbox_pixels();
+        sh = std::max(360, static_cast<int>(lr.h)) & ~1;
+        sw = static_cast<int>(std::lround(static_cast<float>(sh) * static_cast<float>(dw) / dh)) & ~1;
+    } else {
+        const float h = render_scale * std::sqrt(720.0f * 1280.0f / a);
+        sh = static_cast<int>(h + 0.5f) & ~1;
+        sw = static_cast<int>(std::lround(h * static_cast<float>(dw) / dh)) & ~1;
+    }
+    ndk::set_screen_size(sw, sh);
+    gles::set_void_fill(true);
+    LOG_I("widescreen: design space %dx%d, render resolution %dx%d", dw, dh, sw, sh);
+}
 }  // namespace
 
 bool open_window(const BootOptions& opt) {
@@ -105,7 +135,9 @@ int run(Runtime& r, const BootOptions& opt) {
     if (opt.window) {
         if (!open_window(opt)) return 1;
         ui::settings_menu::game_started();
-        if (opt.display.render_scale <= 0) {
+        if (opt.display.widescreen) {
+            setup_widescreen(opt.display.render_scale);
+        } else if (opt.display.render_scale <= 0) {
             // "Match window": the game draws at exactly the size it is shown (1:1, sharpest text).
             const window::Rect lr = window::letterbox_pixels();
             ndk::set_screen_size(std::max(360, static_cast<int>(lr.w)), std::max(640, static_cast<int>(lr.h)));
@@ -116,7 +148,7 @@ int run(Runtime& r, const BootOptions& opt) {
     }
     framerate::set_target(opt.display.fps);
     gles::set_msaa(opt.window ? opt.display.msaa : 0);
-    gles::set_game_resolution(ndk::screen_width(), ndk::screen_height(), kVirtualW, kVirtualH);
+    gles::set_game_resolution(ndk::screen_width(), ndk::screen_height(), ndk::design_width(), ndk::design_height());
     for (auto& [f, path] : opt.screenshots) gles::request_screenshot(f, path);
 
     const gaddr act = build_activity(r);

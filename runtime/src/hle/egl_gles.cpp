@@ -455,6 +455,483 @@ bool draw_downscaled(GLuint tex, int sw, int sh, GLint x0, GLint y0, GLint x1, G
     return true;
 }
 
+// ---- widescreen: a backdrop for what the 3D scene leaves empty -----------------------------------
+// The game draws its 3D scene into its own render target (cleared to black) and copies it under the
+// UI afterwards. With a landscape screen its maps end inside the view (they were made for a portrait
+// screen). On the scenes the game patch asks for (the quest maps), right after the game clears that
+// target it gets a backdrop made from the previous frame's scene, and the game draws over it: the
+// scenery covers it, see-through layers (clouds) blend with it, and where nothing is drawn it shows.
+// Beside the 3:4 column the game lays out for (where its maps are complete) the backdrop is the
+// scenery just inside the column's edge, mirrored outwards and stretched evenly (at the same height,
+// so horizon, hills and ground carry on); only a band near the edge is used, so the player's figure
+// in the middle is not repeated. Inside the column (empty spots there) it is a blur
+// that spreads the scenery's colours, within a few frames as each backdrop comes from one that had one.
+bool g_fill_allowed = false;         // widescreen
+std::atomic<bool> g_fill_scene{false};   // the game patch: this scene wants it
+GLuint g_scene_fb = 0;               // this frame's 3D scene target: the first full-size game target
+bool g_scene_done = false;           // cleared with colour + depth; its pass is over once it is left
+std::uint64_t g_scene_draws = 0;
+bool g_fill_ready = false;           // a blurred scene is waiting for the next clear
+int g_fill_w = 0, g_fill_h = 0;
+GLuint g_fill_prog = 0, g_fill_vao = 0;
+GLint g_fill_a = -1, g_fill_b = -1, g_fill_c = -1, g_fill_s = -1, g_fill_col = -1;
+std::atomic<bool> g_fill_reset{false};   // a new scene: forget the last one's backdrop
+bool g_fill_failed = false;
+struct FillScratch { GLuint fbo = 0, tex = 0; int w = 0, h = 0; };
+FillScratch g_fill_scr[8];
+int g_fill_fine = -1, g_fill_mid = -1, g_fill_coarse = -1;   // the levels the backdrop mixes (about 240,
+                                                             // 60 and 15 wide: the coarse ones spread colour fast)
+
+bool fill_active() { return g_fill_allowed && g_fill_scene.load(); }
+
+bool fill_program() {
+    if (g_fill_prog || g_fill_failed) return g_fill_prog != 0;
+    static const char* vs = "#version 300 es\n"
+                            "out vec2 v_uv;\n"
+                            "void main() {\n"
+                            "  vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
+                            "  v_uv = p;\n"
+                            "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                            "}\n";
+    static const char* fs = "#version 300 es\n"
+                            "precision mediump float;\n"
+                            "in vec2 v_uv;\n"
+                            "out vec4 o;\n"
+                            "uniform sampler2D u_a;\n"
+                            "uniform sampler2D u_b;\n"
+                            "uniform sampler2D u_c;\n"
+                            "uniform sampler2D u_s;\n"   // the scene at half size (sharp)
+                            "uniform vec2 u_col;\n"      // the column's edges (texture x)
+                            "void main() {\n"
+                            "  vec3 blur = texture(u_a, v_uv).rgb * 0.3 + texture(u_b, v_uv).rgb * 0.3 + texture(u_c, v_uv).rgb * 0.4;\n"
+                            "  float d = max(u_col.x - v_uv.x, v_uv.x - u_col.y);\n"   // distance outside the column
+                            "  if (d <= 0.0) { o = vec4(blur, 1.0); return; }\n"
+                            // the band: a third of the column from its edge (the figure in the middle and its
+                            // circle stay out); the whole side maps onto it evenly (2x at 16:9)
+                            "  float band = (u_col.y - u_col.x) * 0.33;\n"
+                            "  float r = d * min(1.0, band / max(u_col.x, 0.001));\n"
+                            "  float sx = v_uv.x < u_col.x ? u_col.x + r : u_col.y - r;\n"
+                            "  vec3 m = texture(u_s, vec2(sx, v_uv.y)).rgb;\n"
+                            "  o = vec4(mix(blur, m, smoothstep(0.0, 0.015, d)), 1.0);\n"
+                            "}\n";
+    auto compile = [](GLenum type, const char* src) -> GLuint {
+        const GLuint sh = gl.CreateShader(type);
+        gl.ShaderSource(sh, 1, &src, nullptr);
+        gl.CompileShader(sh);
+        GLint ok = 0;
+        gl.GetShaderiv(sh, 0x8B81, &ok);
+        if (!ok) {
+            char log[512] = {};
+            gl.GetShaderInfoLog(sh, sizeof log, nullptr, log);
+            LOG_W("widescreen backdrop shader: %s", log);
+            gl.DeleteShader(sh);
+            return 0;
+        }
+        return sh;
+    };
+    const GLuint v = compile(0x8B31, vs), f = compile(0x8B30, fs);
+    GLuint prog = 0;
+    if (v && f) {
+        prog = gl.CreateProgram();
+        gl.AttachShader(prog, v);
+        gl.AttachShader(prog, f);
+        gl.LinkProgram(prog);
+        GLint ok = 0;
+        gl.GetProgramiv(prog, 0x8B82, &ok);
+        if (!ok) {
+            gl.DeleteProgram(prog);
+            prog = 0;
+        }
+    }
+    if (v) gl.DeleteShader(v);
+    if (f) gl.DeleteShader(f);
+    while (gl.GetError() != 0) {}
+    if (!prog) {
+        g_fill_failed = true;
+        LOG_W("widescreen backdrop unavailable");
+        return false;
+    }
+    g_fill_prog = prog;
+    g_fill_a = gl.GetUniformLocation(prog, "u_a");
+    g_fill_b = gl.GetUniformLocation(prog, "u_b");
+    g_fill_c = gl.GetUniformLocation(prog, "u_c");
+    g_fill_s = gl.GetUniformLocation(prog, "u_s");
+    g_fill_col = gl.GetUniformLocation(prog, "u_col");
+    gl.GenVertexArrays(1, &g_fill_vao);
+    return true;
+}
+
+// The scene target `fb` was just left (its pass is over): keep a blurred copy for the next frame.
+void fill_capture(GLuint fb) {
+    auto it = g_fbos.find(fb);
+    if (it == g_fbos.end()) return;
+    GameFbo& f = it->second;
+    const auto t = g_tex.find(f.color_tex);
+    if (t == g_tex.end() || t->second.w <= 0) return;
+    GLint rfb = 0, dfb = 0, tex0 = 0, unit = 0;
+    gl.GetIntegerv(kReadFbBinding, &rfb);
+    gl.GetIntegerv(kDrawFbBinding, &dfb);
+    gl.GetIntegerv(0x84E0, &unit);
+    gl.ActiveTexture(0x84C0);
+    gl.GetIntegerv(0x8069, &tex0);
+    const GLboolean scissor = gl.IsEnabled(kScissorTest);
+    gl.Disable(kScissorTest);
+    resolve(fb);   // the multisampled twin -> the game's texture
+    GLuint src = real_fbo(fb);
+    int sw = t->second.w, sh = t->second.h;
+    g_fill_fine = g_fill_mid = g_fill_coarse = -1;
+    for (int i = 0; i < 8 && sw > 15; ++i) {   // halve: each 2:1 linear blit averages 2x2 pixels
+        FillScratch& sc = g_fill_scr[i];
+        const int nw = std::max(1, sw / 2), nh = std::max(1, sh / 2);
+        if (sc.w != nw || sc.h != nh) {
+            if (!sc.fbo) gl.GenFramebuffers(1, &sc.fbo);
+            if (!sc.tex) gl.GenTextures(1, &sc.tex);
+            gl.BindTexture(kTexture2D, sc.tex);
+            gl.TexImage2D(kTexture2D, 0, static_cast<GLint>(kRGBA), nw, nh, 0, kRGBA, kUByte, nullptr);
+            gl.TexParameteri(kTexture2D, 0x2801, static_cast<GLint>(kLinear));
+            gl.TexParameteri(kTexture2D, 0x2800, static_cast<GLint>(kLinear));
+            gl.TexParameteri(kTexture2D, 0x2802, 0x812F);   // WRAP_S: CLAMP_TO_EDGE
+            gl.TexParameteri(kTexture2D, 0x2803, 0x812F);   // WRAP_T
+            gl.BindFramebuffer(kDrawFramebuffer, sc.fbo);
+            gl.FramebufferTexture2D(kDrawFramebuffer, 0x8CE0, kTexture2D, sc.tex, 0);
+            sc.w = nw;
+            sc.h = nh;
+        }
+        gl.BindFramebuffer(kReadFramebuffer, src);
+        gl.BindFramebuffer(kDrawFramebuffer, sc.fbo);
+        gl.BlitFramebuffer(0, 0, sw, sh, 0, 0, nw, nh, kColorBufferBit, kLinear);
+        src = sc.fbo;
+        sw = nw;
+        sh = nh;
+        if (g_fill_fine < 0 && nw <= 240) g_fill_fine = i;
+        if (g_fill_mid < 0 && nw <= 60) g_fill_mid = i;
+        g_fill_coarse = i;
+    }
+    g_fill_ready = g_fill_fine >= 0 && g_fill_mid >= 0;
+    g_fill_w = t->second.w;
+    g_fill_h = t->second.h;
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(tex0));
+    gl.ActiveTexture(static_cast<GLenum>(unit));
+    if (scissor) gl.Enable(kScissorTest);
+    gl.BindFramebuffer(kReadFramebuffer, static_cast<GLuint>(rfb));
+    gl.BindFramebuffer(kDrawFramebuffer, static_cast<GLuint>(dfb));
+}
+
+// The game just cleared its scene target (bound for drawing): put the backdrop in it.
+void fill_backdrop(int w, int h) {
+    if (g_fill_reset.exchange(false)) g_fill_ready = false;
+    if (!g_fill_ready || g_fill_w != w || g_fill_h != h || !fill_program()) return;
+    GLint prog = 0, vao = 0, unit = 0, tex0 = 0, tex1 = 0, tex2 = 0, tex3 = 0, vp[4];
+    GLboolean dmask = 0, cm[4];
+    gl.GetIntegerv(0x8B8D, &prog);
+    gl.GetIntegerv(0x85B5, &vao);
+    gl.GetIntegerv(0x84E0, &unit);
+    gl.GetIntegerv(0x0BA2, vp);
+    gl.GetBooleanv(0x0B72, &dmask);
+    gl.GetBooleanv(kColorWritemask, cm);
+    const GLenum caps[] = {0x0BE2 /*BLEND*/, 0x0B71 /*DEPTH_TEST*/, 0x0B44 /*CULL_FACE*/, 0x0B90 /*STENCIL_TEST*/,
+                           kScissorTest};
+    GLboolean was[5];
+    for (int i = 0; i < 5; ++i) {
+        was[i] = gl.IsEnabled(caps[i]);
+        gl.Disable(caps[i]);
+    }
+    gl.Viewport(0, 0, w, h);
+    gl.DepthMask(0);
+    gl.ColorMask(1, 1, 1, 1);
+    gl.UseProgram(g_fill_prog);
+    gl.BindVertexArray(g_fill_vao);
+    gl.ActiveTexture(0x84C3);
+    gl.GetIntegerv(0x8069, &tex3);
+    gl.BindTexture(kTexture2D, g_fill_scr[0].tex);   // half size
+    gl.ActiveTexture(0x84C2);
+    gl.GetIntegerv(0x8069, &tex2);
+    gl.BindTexture(kTexture2D, g_fill_scr[g_fill_coarse].tex);
+    gl.ActiveTexture(0x84C1);
+    gl.GetIntegerv(0x8069, &tex1);
+    gl.BindTexture(kTexture2D, g_fill_scr[g_fill_mid].tex);
+    gl.ActiveTexture(0x84C0);
+    gl.GetIntegerv(0x8069, &tex0);
+    gl.BindTexture(kTexture2D, g_fill_scr[g_fill_fine].tex);
+    gl.Uniform1i(g_fill_a, 0);
+    gl.Uniform1i(g_fill_b, 1);
+    gl.Uniform1i(g_fill_c, 2);
+    gl.Uniform1i(g_fill_s, 3);
+    const float half = std::clamp(static_cast<float>(g_vh) * 0.75f / static_cast<float>(g_vw), 0.2f, 1.0f) / 2;
+    const GLfloat col[2] = {0.5f - half, 0.5f + half};
+    gl.Uniform2fv(g_fill_col, 1, col);
+    gl.DrawArrays(0x0005 /*TRIANGLE_STRIP*/, 0, 4);
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(tex0));
+    gl.ActiveTexture(0x84C1);
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(tex1));
+    gl.ActiveTexture(0x84C2);
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(tex2));
+    gl.ActiveTexture(0x84C3);
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(tex3));
+    gl.ActiveTexture(static_cast<GLenum>(unit));
+    gl.BindVertexArray(static_cast<GLuint>(vao));
+    gl.UseProgram(static_cast<GLuint>(prog));
+    gl.Viewport(vp[0], vp[1], vp[2], vp[3]);
+    gl.DepthMask(dmask);
+    gl.ColorMask(cm[0], cm[1], cm[2], cm[3]);
+    for (int i = 0; i < 5; ++i)
+        if (was[i]) gl.Enable(caps[i]);
+}
+
+// ---- widescreen: the bottom bands carried on past the column -----------------------------------------
+// The footer and the quest maps' area panel end just outside the 3:4 column with a straight side. When
+// the game patch reports them (m72://widescreen-bands/...), after the game has drawn its UI (into its
+// own target, just before that is copied to the screen) each side gets a shoulder: a curve that starts
+// on the band's top edge at |x| = xs with the band's slope there, crests and comes down onto the bottom
+// of the screen. Its pixels take the band's own colours from the same frame: the column at xs, at the
+// same depth below the band's edge, so rim, gradient, dimming and fades all match. The band's own end
+// beyond xs (it curls up, with an end trim and a straight side) is covered above the curve with what
+// is just inside xs, mirrored about it (seamless there).
+struct Bands {
+    bool on = false;
+    float unit = 0;              // design pixels per UI unit (the game's calcScreenScale)
+    float xs = 2.0f, slope = 0.43f, land = 4.3f;   // UI units: sample column, edge slope there, landing x
+    bool foot = false, panel = false;
+    float foot_y = 0, panel_y = 0;                 // the bands' top edges at |x| = xs
+    float foot_a = 1, panel_a = 1;                 // their fade
+    float foot_ex = 0, foot_ey = 0, panel_ex = 0, panel_ey = 0;   // their own ends (they curl up): x, top y
+};
+std::mutex g_bands_mu;
+Bands g_bands;
+bool g_bands_done = false;           // this frame
+bool g_cur_full = false;             // the game's current target is full-size (not the screen)
+GLuint g_ui_fb = 0;                  // this frame's last full-size game target drawn into (the UI's)
+GLuint g_band_prog = 0, g_band_vao = 0;
+GLint g_bu_ui = -1, g_bu_size = -1, g_bu_ppu = -1, g_bu_geo = -1, g_bu_foot = -1, g_bu_panel = -1;
+bool g_band_failed = false;
+FillScratch g_band_copy;             // a copy of the UI target (the shoulders read it while drawing into it)
+
+bool band_program() {
+    if (g_band_prog || g_band_failed) return g_band_prog != 0;
+    static const char* vs = "#version 300 es\n"
+                            "out vec2 v_uv;\n"
+                            "void main() {\n"
+                            "  vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
+                            "  v_uv = p;\n"
+                            "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                            "}\n";
+    static const char* fs = "#version 300 es\n"
+                            "precision highp float;\n"
+                            "in vec2 v_uv;\n"
+                            "out vec4 o;\n"
+                            "uniform sampler2D u_ui;\n"   // a copy of the UI so far
+                            "uniform vec2 u_size;\n"   // target size, pixels
+                            "uniform float u_ppu;\n"   // pixels per UI unit
+                            "uniform vec3 u_geo;\n"   // xs, slope, landing x (UI units)
+                            "uniform vec4 u_foot;\n"   // edge y at xs, alpha, the band's end x, its top y there
+                            "uniform vec4 u_panel;\n"
+                            "float curve(vec4 b, float u, float len, float ybot) {\n"   // from the edge with its slope, a crest, down
+                            "  float a = u_geo.y * len;\n"
+                            "  float k = b.x + a - ybot;\n"
+                            "  return b.x + a * u - k * u * u;\n"
+                            "}\n"
+                            "vec4 over(vec4 top, vec4 under) {\n"
+                            "  float A = top.a + under.a * (1.0 - top.a);\n"
+                            "  if (A <= 0.0) return vec4(0.0);\n"
+                            "  return vec4((top.rgb * top.a + under.rgb * under.a * (1.0 - top.a)) / A, A);\n"
+                            "}\n"
+                            "void main() {\n"
+                            "  vec2 p = (v_uv - 0.5) * u_size / u_ppu;\n"   // UI units, centre origin, y up
+                            "  float ax = abs(p.x);\n"
+                            "  if (ax <= u_geo.x) discard;\n"
+                            "  float len = max(u_geo.z - u_geo.x, 0.1);\n"
+                            "  float u = (ax - u_geo.x) / len;\n"
+                            "  float ybot = -0.5 * u_size.y / u_ppu - 0.12;\n"   // lands just below the screen
+                            "  float sx = sign(p.x);\n"
+                            "  float col = (sx * u_geo.x * u_ppu - sx * 0.5) / u_size.x + 0.5;\n"   // the bands' column at xs
+                            // mirrored about xs, squeezed: it reads at most 0.15 units inside (clear of the footer's buttons)
+                            "  vec2 mir = vec2(sx * (u_geo.x - 0.35 * (ax - u_geo.x)), p.y) * u_ppu / u_size + 0.5;\n"
+                            "  vec4 acc = vec4(texture(u_ui, mir).rgb, 0.0);\n"
+                            "  vec4 lay[2];\n"
+                            "  lay[0] = u_panel;\n"
+                            "  lay[1] = u_foot;\n"
+                            "  float dd[2];\n"
+                            "  for (int i = 0; i < 2; ++i) {\n"   // the band's own curled-up end, above the curve: what is inside xs, mirrored
+                            "    vec4 b = lay[i];\n"
+                            "    dd[i] = (curve(b, u, len, ybot) - p.y) * u_ppu;\n"   // pixels below the curve
+                            "    if (b.y <= 0.0) continue;\n"
+                            "    float ex = 1.0 - smoothstep(b.z + 0.01, b.z + 0.09, ax);\n"
+                            "    float ey = 1.0 - smoothstep(b.w + 0.01, b.w + 0.09, p.y);\n"
+                            "    ey *= step(curve(b, u, len, ybot) - 0.05, p.y);\n"   // only just above the curve
+                            "    acc.a = max(acc.a, ex * ey * b.y);\n"
+                            "  }\n"
+                            "  for (int i = 0; i < 2; ++i) {\n"   // the shoulders: panel, then the footer over it
+                            "    vec4 b = lay[i];\n"
+                            "    if (b.y <= 0.0) continue;\n"
+                            "    float cov = clamp(dd[i] + 0.5, 0.0, 1.0) * b.y;\n"
+                            "    if (cov <= 0.0) continue;\n"
+                            "    float sy = b.x * u_ppu + 0.5 * u_size.y - max(dd[i], 0.5);\n"   // the same depth below the edge
+                            "    acc = over(vec4(texture(u_ui, vec2(col, sy / u_size.y)).rgb, cov), acc);\n"
+                            "  }\n"
+                            "  if (acc.a <= 0.0) discard;\n"
+                            "  o = acc;\n"
+                            "}\n";
+    auto compile = [](GLenum type, const char* src) -> GLuint {
+        const GLuint sh = gl.CreateShader(type);
+        gl.ShaderSource(sh, 1, &src, nullptr);
+        gl.CompileShader(sh);
+        GLint ok = 0;
+        gl.GetShaderiv(sh, 0x8B81, &ok);
+        if (!ok) {
+            char log[512] = {};
+            gl.GetShaderInfoLog(sh, sizeof log, nullptr, log);
+            LOG_W("widescreen band shader: %s", log);
+            gl.DeleteShader(sh);
+            return 0;
+        }
+        return sh;
+    };
+    const GLuint v = compile(0x8B31, vs), f = compile(0x8B30, fs);
+    GLuint prog = 0;
+    if (v && f) {
+        prog = gl.CreateProgram();
+        gl.AttachShader(prog, v);
+        gl.AttachShader(prog, f);
+        gl.LinkProgram(prog);
+        GLint ok = 0;
+        gl.GetProgramiv(prog, 0x8B82, &ok);
+        if (!ok) {
+            gl.DeleteProgram(prog);
+            prog = 0;
+        }
+    }
+    if (v) gl.DeleteShader(v);
+    if (f) gl.DeleteShader(f);
+    while (gl.GetError() != 0) {}
+    if (!prog) {
+        g_band_failed = true;
+        LOG_W("widescreen bands unavailable");
+        return false;
+    }
+    g_band_prog = prog;
+    g_bu_ui = gl.GetUniformLocation(prog, "u_ui");
+    g_bu_size = gl.GetUniformLocation(prog, "u_size");
+    g_bu_ppu = gl.GetUniformLocation(prog, "u_ppu");
+    g_bu_geo = gl.GetUniformLocation(prog, "u_geo");
+    g_bu_foot = gl.GetUniformLocation(prog, "u_foot");
+    g_bu_panel = gl.GetUniformLocation(prog, "u_panel");
+    gl.GenVertexArrays(1, &g_band_vao);
+    return true;
+}
+
+// The game is about to copy its UI target `fb` to the screen: draw the shoulders into it first.
+void draw_bands(GLuint fb) {
+    Bands b;
+    {
+        std::lock_guard lk(g_bands_mu);
+        b = g_bands;
+    }
+    if (!b.on || b.unit <= 0 || (!b.foot && !b.panel)) return;
+    auto it = g_fbos.find(fb);
+    if (it == g_fbos.end()) return;
+    GameFbo& f = it->second;
+    const auto t = g_tex.find(f.color_tex);
+    if (t == g_tex.end() || t->second.w != g_w || t->second.h != g_h || !band_program()) return;
+    const int w = g_w, h = g_h;
+    const float ppu = b.unit * static_cast<float>(h) / static_cast<float>(g_vh);
+    GLint rfb = 0, dfb = 0, prog = 0, vao = 0, unit = 0, tex0 = 0, vp[4], bsrc = 0, bdst = 0, beq = 0, beqa = 0;
+    GLboolean dmask = 0, cm[4];
+    gl.GetIntegerv(kReadFbBinding, &rfb);
+    gl.GetIntegerv(kDrawFbBinding, &dfb);
+    gl.GetIntegerv(0x8B8D, &prog);
+    gl.GetIntegerv(0x85B5, &vao);
+    gl.GetIntegerv(0x84E0, &unit);
+    gl.GetIntegerv(0x0BA2, vp);
+    gl.GetIntegerv(0x80C9, &bsrc);    // BLEND_SRC_RGB
+    gl.GetIntegerv(0x80C8, &bdst);    // BLEND_DST_RGB
+    gl.GetIntegerv(0x8009, &beq);     // BLEND_EQUATION_RGB
+    gl.GetIntegerv(0x883D, &beqa);    // BLEND_EQUATION_ALPHA
+    gl.GetBooleanv(0x0B72, &dmask);
+    gl.GetBooleanv(kColorWritemask, cm);
+    const GLenum caps[] = {0x0BE2 /*BLEND*/, 0x0B71 /*DEPTH_TEST*/, 0x0B44 /*CULL_FACE*/, 0x0B90 /*STENCIL_TEST*/,
+                           kScissorTest};
+    GLboolean was[5];
+    for (int i = 0; i < 5; ++i) {
+        was[i] = gl.IsEnabled(caps[i]);
+        gl.Disable(caps[i]);
+    }
+    gl.ActiveTexture(0x84C0);
+    gl.GetIntegerv(0x8069, &tex0);
+    // a copy of the UI so far (resolved)
+    const bool twin = f.ms_fbo && f.samples >= 2;
+    if (twin) {
+        f.dirty = true;
+        resolve(fb);
+    }
+    FillScratch& sc = g_band_copy;
+    if (sc.w != w || sc.h != h) {
+        if (!sc.fbo) gl.GenFramebuffers(1, &sc.fbo);
+        if (!sc.tex) gl.GenTextures(1, &sc.tex);
+        gl.BindTexture(kTexture2D, sc.tex);
+        gl.TexImage2D(kTexture2D, 0, static_cast<GLint>(kRGBA), w, h, 0, kRGBA, kUByte, nullptr);
+        gl.TexParameteri(kTexture2D, 0x2801, static_cast<GLint>(kLinear));
+        gl.TexParameteri(kTexture2D, 0x2800, static_cast<GLint>(kLinear));
+        gl.TexParameteri(kTexture2D, 0x2802, 0x812F);
+        gl.TexParameteri(kTexture2D, 0x2803, 0x812F);
+        gl.BindFramebuffer(kDrawFramebuffer, sc.fbo);
+        gl.FramebufferTexture2D(kDrawFramebuffer, 0x8CE0, kTexture2D, sc.tex, 0);
+        sc.w = w;
+        sc.h = h;
+    }
+    gl.BindFramebuffer(kReadFramebuffer, real_fbo(fb));
+    gl.BindFramebuffer(kDrawFramebuffer, sc.fbo);
+    gl.BlitFramebuffer(0, 0, w, h, 0, 0, w, h, kColorBufferBit, 0x2600);
+    // the shoulders, into the target the UI was drawn in
+    gl.BindFramebuffer(kFramebuffer, twin ? f.ms_fbo : real_fbo(fb));
+    gl.Viewport(0, 0, w, h);
+    gl.Enable(0x0BE2);
+    gl.BlendEquationSeparate(0x8006, 0x8006);   // FUNC_ADD
+    gl.BlendFunc(0x0302 /*SRC_ALPHA*/, 0x0303 /*ONE_MINUS_SRC_ALPHA*/);
+    gl.DepthMask(0);
+    gl.ColorMask(1, 1, 1, 1);
+    gl.UseProgram(g_band_prog);
+    gl.BindVertexArray(g_band_vao);
+    gl.BindTexture(kTexture2D, sc.tex);
+    gl.Uniform1i(g_bu_ui, 0);
+    const GLfloat size[2] = {static_cast<GLfloat>(w), static_cast<GLfloat>(h)};
+    gl.Uniform2fv(g_bu_size, 1, size);
+    gl.Uniform1fv(g_bu_ppu, 1, &ppu);
+    const GLfloat geo[3] = {b.xs, b.slope, b.land};
+    gl.Uniform3fv(g_bu_geo, 1, geo);
+    const GLfloat foot[4] = {b.foot_y, b.foot ? b.foot_a : 0.0f, b.foot_ex, b.foot_ey};
+    const GLfloat panel[4] = {b.panel_y, b.panel ? b.panel_a : 0.0f, b.panel_ex, b.panel_ey};
+    gl.Uniform4fv(g_bu_foot, 1, foot);
+    gl.Uniform4fv(g_bu_panel, 1, panel);
+    gl.DrawArrays(0x0005 /*TRIANGLE_STRIP*/, 0, 4);
+    if (twin) {
+        f.dirty = true;
+        resolve(fb);
+    }
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(tex0));
+    gl.ActiveTexture(static_cast<GLenum>(unit));
+    gl.BindVertexArray(static_cast<GLuint>(vao));
+    gl.UseProgram(static_cast<GLuint>(prog));
+    gl.Viewport(vp[0], vp[1], vp[2], vp[3]);
+    gl.BlendFunc(static_cast<GLenum>(bsrc), static_cast<GLenum>(bdst));
+    gl.BlendEquationSeparate(static_cast<GLenum>(beq), static_cast<GLenum>(beqa));
+    gl.DepthMask(dmask);
+    gl.ColorMask(cm[0], cm[1], cm[2], cm[3]);
+    for (int i = 0; i < 5; ++i)
+        if (was[i]) gl.Enable(caps[i]);
+    gl.BindFramebuffer(kReadFramebuffer, static_cast<GLuint>(rfb));
+    gl.BindFramebuffer(kDrawFramebuffer, static_cast<GLuint>(dfb));
+}
+
+// Before each game draw: note the UI's target; on the first draw into the screen, the shoulders.
+void before_draw() {
+    if (g_game_fbo != 0) {
+        if (g_cur_full) g_ui_fb = g_game_fbo;
+    } else if (!g_bands_done && g_ui_fb) {
+        g_bands_done = true;
+        draw_bands(g_ui_fb);
+    }
+}
+
 // What actually reaches the window (back buffer after present), for verifying color handling.
 void save_window_capture(const std::string& path) {
     int pw = 0, ph = 0;
@@ -739,6 +1216,35 @@ void draw_cursor(const window::Rect& r, int ph) {
 }  // namespace
 
 namespace m72::gles {
+void set_void_fill(bool on) { g_fill_allowed = on; }
+void set_bands(const std::string& args) {
+    Bands b;
+    float v[12] = {};
+    if (args != "off" && std::sscanf(args.c_str(), "%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3],
+                                     &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11]) == 12) {
+        b.on = true;
+        b.unit = v[0];
+        b.xs = v[1];
+        b.slope = v[2];
+        b.land = v[3];
+        b.foot = v[5] > 0;
+        b.foot_y = v[4];
+        b.foot_a = v[5];
+        b.foot_ex = v[6];
+        b.foot_ey = v[7];
+        b.panel = v[9] > 0;
+        b.panel_y = v[8];
+        b.panel_a = v[9];
+        b.panel_ex = v[10];
+        b.panel_ey = v[11];
+    }
+    std::lock_guard lk(g_bands_mu);
+    g_bands = b;
+}
+void set_scene_fill(bool on) {
+    if (g_fill_scene.exchange(on) != on) LOG_I("widescreen: backdrop under the 3D scene %s", on ? "on" : "off");
+    g_fill_reset = true;   // each scene starts without the last one's backdrop
+}
 void set_game_resolution(int w, int h, int vw, int vh) {
     g_w = w;
     g_h = h;
@@ -919,6 +1425,10 @@ void report_hitch(Runtime& rt, std::uint64_t frame) {
 
 HLE_FN(eglSwapBuffers) {
     const std::uint64_t f = ++g_frames;
+    g_scene_fb = 0;   // widescreen backdrop: the scene target is found again each frame
+    g_scene_done = false;
+    g_ui_fb = 0;      // widescreen bands: the UI's target too
+    g_bands_done = false;
     report_hitch(c.rt, f);
     g_draws_last = g_draws.exchange(0);
     if (real()) {
@@ -948,7 +1458,7 @@ HLE_FN(eglTerminate) { c.ret(1); }
 // ================================================================================ GLES2
 // Simple forwarders: integer args straight through.
 #define FWD1(n) HLE_FN(gl##n) { if (real()) gl.n(static_cast<GLenum>(c.x(0))); }
-FWD1(Clear) FWD1(CullFace) FWD1(DeleteProgram) FWD1(DeleteShader)
+FWD1(CullFace) FWD1(DeleteProgram) FWD1(DeleteShader)
 FWD1(DepthFunc) FWD1(Disable) FWD1(DisableVertexAttribArray) FWD1(Enable) FWD1(EnableVertexAttribArray)
 FWD1(UseProgram) FWD1(StencilMask)
 #undef FWD1
@@ -976,12 +1486,33 @@ HLE_FN(glStencilOp) { if (real()) gl.StencilOp(static_cast<GLenum>(c.x(0)), stat
 HLE_FN(glTexParameteri) { if (real()) gl.TexParameteri(static_cast<GLenum>(c.x(0)), static_cast<GLenum>(c.x(1)), c.i32(2)); }
 HLE_FN(glViewport) { if (real()) gl.Viewport(c.i32(0), c.i32(1), c.i32(2), c.i32(3)); }
 HLE_FN(glScissor) { if (real()) gl.Scissor(c.i32(0), c.i32(1), c.i32(2), c.i32(3)); }
+HLE_FN(glClear) {
+    const auto mask = static_cast<GLbitfield>(c.x(0));
+    // widescreen: the first full-size game target cleared with colour + depth is the 3D scene
+    bool scene = false;
+    if (!g_scene_fb && g_game_fbo != 0 && (mask & kColorBufferBit) && (mask & 0x0100) && fill_active()) {
+        const auto f = g_fbos.find(g_game_fbo);
+        const auto t = f != g_fbos.end() ? g_tex.find(f->second.color_tex) : g_tex.end();
+        if (t != g_tex.end() && t->second.w == g_w && t->second.h == g_h) {
+            g_scene_fb = g_game_fbo;
+            g_scene_draws = 0;
+            scene = true;
+        }
+    }
+    if (!real()) return;
+    gl.Clear(mask);
+    if (scene) fill_backdrop(g_w, g_h);
+}
 HLE_FN(glDrawArrays) {
     ++g_draws;
+    if (real()) before_draw();
+    if (g_scene_fb && g_game_fbo == g_scene_fb) ++g_scene_draws;
     if (real()) gl.DrawArrays(static_cast<GLenum>(c.x(0)), c.i32(1), c.i32(2));
 }
 HLE_FN(glDrawElements) {
     ++g_draws;
+    if (real()) before_draw();
+    if (g_scene_fb && g_game_fbo == g_scene_fb) ++g_scene_draws;
     if (!real()) return;
     const void* idx = g_element_buffer ? reinterpret_cast<const void*>(c.x(3)) : hp(c, c.x(3));
     gl.DrawElements(static_cast<GLenum>(c.x(0)), c.i32(1), static_cast<GLenum>(c.x(2)), idx);
@@ -1029,8 +1560,17 @@ HLE_FN(glBindRenderbuffer) {
 HLE_FN(glBindFramebuffer) {
     if (!real()) return;
     const auto fb = static_cast<GLuint>(c.x(1));
+    if (g_scene_fb && !g_scene_done && g_game_fbo == g_scene_fb && fb != g_scene_fb) {   // the 3D pass is done
+        g_scene_done = true;
+        if (g_scene_draws > 0) fill_capture(g_scene_fb);
+    }
     if (fb != g_game_fbo) resolve(g_game_fbo);   // leaving a multisampled target: into its texture
     g_game_fbo = fb;
+    {   // widescreen bands: is this a full-size game target (the UI's is one)?
+        const auto f = g_fbos.find(fb);
+        const auto t = fb != 0 && f != g_fbos.end() ? g_tex.find(f->second.color_tex) : g_tex.end();
+        g_cur_full = t != g_tex.end() && t->second.w == g_w && t->second.h == g_h;
+    }
     bind_game_fbo(fb);                           // 0 = the screen (virtual FBO), or a twin with MSAA
 }
 HLE_FN(glBufferData) {

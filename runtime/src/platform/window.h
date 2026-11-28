@@ -22,6 +22,8 @@ struct WindowOptions {
 // Create the window (main thread). game_w/h: the size the game renders at (portrait); it is framed
 // inside the (landscape) window.
 bool create(int game_w, int game_h, const char* title, const WindowOptions& o);
+// Changes the game's size (its aspect ratio: widescreen makes it landscape) before the game starts.
+void set_game_size(int game_w, int game_h);
 bool available();
 void destroy();
 

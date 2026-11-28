@@ -34,7 +34,7 @@ enum Tab { kGameplay, kGraphics, kSound, kControls, kSaves, kCheats, kTabCount }
 const float kCursorSpeeds[] = {550.0f, 900.0f, 1400.0f};
 
 enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave,
-                 NoRandomGacha, InfiniteSt, HardMode, MaxAll, UnitList, Close };
+                 NoRandomGacha, InfiniteSt, HardMode, EventOrder, FreeSopia, StoryMode, Widescreen, MaxAll, UnitList, Close };
 enum class Kind { Header, Option, Stepper, Note, Button, Segments };
 struct Row {
     Kind kind;
@@ -65,6 +65,7 @@ float g_tab_y0 = 0, g_tab_y1 = 0;
 struct HitRow { float y0, y1; Row row; std::vector<std::pair<float, float>> seg_x; };
 app::Settings g_saved;        // settings.ini contents (no command-line overrides)
 float g_running_render = 0;   // render scale this session started with (changes apply on restart)
+bool g_running_wide = false;  // widescreen this session started with (applies on restart too)
 std::vector<HitRow> g_hits;
 // Saves page: importing a phone save into a new slot (the folder picker runs without blocking).
 std::string g_saves_root, g_pick_start;
@@ -165,8 +166,8 @@ std::vector<Row> page_rows() {
         r.push_back(row);
         if (g_s.no_random_gacha) {
             r.push_back({Kind::Note, "Test mode: one banner instead of the two."});
-            r.push_back({Kind::Note, "A free 10-pull for every completed chapter"});
-            r.push_back({Kind::Note, "or event: 3 Megido you don't have + 7 orbs."});
+            r.push_back({Kind::Note, "A free 10-pull for every quest map area or"});
+            r.push_back({Kind::Note, "event you finish: 3 new Megido + 7 orbs."});
         } else {
             r.push_back({Kind::Note, "The game's own banners and rates."});
         }
@@ -180,6 +181,22 @@ std::vector<Row> page_rows() {
         r.push_back({Kind::Note, "level (\xE6\x8E\xA8\xE5\xA5\xA8Lv) fight at that level, with evolution"});
         r.push_back({Kind::Note, "capped to match. Saved units don't change."});
         r.push_back({Kind::Note, "Applies from the next battle."});
+        // One note line only: this page is close to the panel's height limit at 720p-1080p.
+        r.push_back({Kind::Header, "Event order"});
+        Row events{Kind::Segments, "", false, Act::EventOrder};
+        events.segs = {"Story order", "Original"};
+        events.sel = g_s.story_event_order ? 0 : 1;
+        r.push_back(events);
+        r.push_back({Kind::Note, g_s.story_event_order ? "Each event opens after its story chapter."
+                                                       : "The game's own order (by release)."});
+        r.push_back({Kind::Header, g_s.widescreen != g_running_wide ? "Widescreen   (restart to apply)" : "Widescreen"});
+        Row wide{Kind::Segments, "", false, Act::Widescreen};
+        wide.segs = {"Widescreen", "Off"};
+        wide.sel = g_s.widescreen ? 0 : 1;
+        r.push_back(wide);
+        r.push_back({Kind::Note, "Test mode: the game fills the whole window."});
+        r.push_back({Kind::Note, "3D scenes show more; menus stay in the middle,"});
+        r.push_back({Kind::Note, "a little wider. Some screens may look odd."});
         break;
     }
     case kSaves:
@@ -203,6 +220,12 @@ std::vector<Row> page_rows() {
         ap.segs = {"Infinite ST", "Normal"};
         ap.sel = g_s.infinite_st ? 0 : 1;
         r.push_back(ap);
+        r.push_back({Kind::Header, "\xE3\x82\xBD\xE3\x83\x94\xE3\x82\xA2 shop"});   // ソピア
+        Row sopia{Kind::Segments, "", false, Act::FreeSopia};
+        sopia.segs = {"Free", "Normal"};
+        sopia.sel = g_s.free_sopia_shop ? 0 : 1;
+        r.push_back(sopia);
+        if (g_s.free_sopia_shop) r.push_back({Kind::Note, "Buy anything there without spending \xE3\x82\xBD\xE3\x83\x94\xE3\x82\xA2."});
         r.push_back({Kind::Header, "Unit levels"});
         if (!g_game_running) {
             r.push_back({Kind::Note, "Available while playing."});
@@ -211,6 +234,11 @@ std::vector<Row> page_rows() {
             r.push_back({Kind::Button, "Max a unit's level...", false, Act::UnitList});
             if (!g_cmd_status.empty()) r.push_back({Kind::Note, g_cmd_status});
         }
+        r.push_back({Kind::Header, "Story Mode"});
+        r.push_back({Kind::Option, "Enable Story Mode (Skips Gameplay)", g_s.story_mode, Act::StoryMode});
+        r.push_back({Kind::Note, "The game's story reader: every main-story"});
+        r.push_back({Kind::Note, "chapter, no battles (your save is unchanged)."});
+        r.push_back({Kind::Note, "Off: re-read only the story you've played."});
         r.push_back({Kind::Note, "Cheats only change this PC's save."});
         break;
     }
@@ -265,7 +293,10 @@ void render_button() {
     g_bh = 58 * g_k;
     g_bx = static_cast<float>(g_pw) - 20 * g_k - g_bw;
     g_by = 20 * g_k;
-    if (game.x + game.w > g_bx - 10 * g_k) {   // no room right of the game: hide it (F1 still works)
+    // No room right of the game: hide it (F1 still works). Widescreen: over the game's top right
+    // corner, outside the game's menus (they stay in a 3:4 column in the middle).
+    const bool wide = g_running_wide && g_game_running && game.w > game.h * 1.2f;
+    if (!wide && game.x + game.w > g_bx - 10 * g_k) {
         gles::clear_overlay(gles::kLayerMenu);
         g_bw = g_bh = 0;
         return;
@@ -510,6 +541,10 @@ void save_changes() {
     if (g_s.no_random_gacha != b.no_random_gacha) out.no_random_gacha = g_s.no_random_gacha;
     if (g_s.infinite_st != b.infinite_st) out.infinite_st = g_s.infinite_st;
     if (g_s.hard_mode != b.hard_mode) out.hard_mode = g_s.hard_mode;
+    if (g_s.story_event_order != b.story_event_order) out.story_event_order = g_s.story_event_order;
+    if (g_s.story_mode != b.story_mode) out.story_mode = g_s.story_mode;
+    if (g_s.free_sopia_shop != b.free_sopia_shop) out.free_sopia_shop = g_s.free_sopia_shop;
+    if (g_s.widescreen != b.widescreen) out.widescreen = g_s.widescreen;
     app::save_settings(g_path, out);
 }
 
@@ -575,6 +610,28 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         LOG_I("settings: %s %s", r.act == Act::NoRandomGacha ? "no random gacha" : r.act == Act::InfiniteSt ? "infinite ST" : "hard mode",
               seg == 0 ? "on" : "off");
         break;
+    case Act::EventOrder:   // the game patch re-reads it; the event list is rebuilt each time it opens
+        if (seg < 0) return;
+        g_s.story_event_order = seg == 0;
+        app::bridge::write_options(g_s);
+        LOG_I("settings: event order %s", g_s.story_event_order ? "story" : "original");
+        break;
+    case Act::FreeSopia:   // the game patch re-reads it about once a second
+        if (seg < 0) return;
+        g_s.free_sopia_shop = seg == 0;
+        app::bridge::write_options(g_s);
+        LOG_I("settings: free sopia shop %s", g_s.free_sopia_shop ? "on" : "off");
+        break;
+    case Act::Widescreen:   // the game's screen shape is fixed while it runs: applies at the next start
+        if (seg < 0) return;
+        g_s.widescreen = seg == 0;
+        LOG_I("settings: widescreen %s (from the next start)", g_s.widescreen ? "on" : "off");
+        break;
+    case Act::StoryMode:   // a check box: each click flips it
+        g_s.story_mode = !g_s.story_mode;
+        app::bridge::write_options(g_s);
+        LOG_I("settings: story mode %s", g_s.story_mode ? "on" : "off");
+        break;
     case Act::MaxAll:
         if (g_cmd_seq > 0) return;   // one command at a time
         g_cmd_seq = app::bridge::send("max_all");
@@ -622,6 +679,7 @@ void init(const std::string& settings_path, const app::Settings& s, const app::S
     g_default_bg = default_background;
     g_s.cursor_speed = std::clamp(g_s.cursor_speed, 0, 2);
     g_running_render = s.render_scale;
+    g_running_wide = s.widescreen;
     window::set_cursor_speed(kCursorSpeeds[g_s.cursor_speed]);
     apply_volume();
     g_dirty = true;
@@ -823,6 +881,7 @@ void game_started() {
     std::lock_guard lk(g_mu);
     g_game_running = true;
     g_running_render = g_s.render_scale;
+    g_running_wide = g_s.widescreen;
     g_dirty = true;
 }
 

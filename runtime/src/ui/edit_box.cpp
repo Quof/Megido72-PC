@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "hle/android_ndk.h"
 #include "hle/egl_gles.h"
 #include "hle/java_android.h"
 
@@ -54,7 +55,7 @@ void render_locked() {
     if (!g.open) return;
     const window::Rect lb = window::letterbox_pixels();
     // Draw at window resolution so the text stays sharp in large windows.
-    const float s = std::clamp(lb.w / 720.0f, 1.0f, 4.0f);
+    const float s = std::clamp(lb.h / 1280.0f, 1.0f, 4.0f);
     const int iw = std::max(8, static_cast<int>(static_cast<float>(g.w) * s));
     const int ih = std::max(8, static_cast<int>(static_cast<float>(g.h) * s));
     auto img = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(iw) * static_cast<std::size_t>(ih) * 4, 255);
@@ -122,10 +123,11 @@ void open(int x, int y, int w, int h, const std::string& text, const std::string
           const std::string& kind, int max_chars) {
     std::lock_guard lk(g_mu);
     // Fall back to a sensible box if the requested one is off-screen or empty.
-    if (w < 40 || h < 20 || x < -w || y < -h || x > 720 || y > 1280) {
+    const int dw = ndk::design_width();
+    if (w < 40 || h < 20 || x < -w || y < -h || x > dw || y > 1280) {
         w = 576;
         h = 100;
-        x = (720 - w) / 2;
+        x = (dw - w) / 2;
         y = (1280 - h) / 2;
     }
     g.x = x;

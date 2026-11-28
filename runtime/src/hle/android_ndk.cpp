@@ -42,6 +42,7 @@ std::deque<ndk::InputEvent> g_input;
 std::unordered_map<gaddr, ndk::InputEvent> g_dispatched;
 gaddr g_queue_ptr = 0, g_window_ptr = 0;
 int g_screen_w = 720, g_screen_h = 1280;
+int g_design_w = 720, g_design_h = 1280;
 }  // namespace
 
 namespace m72::vfs {
@@ -74,6 +75,10 @@ void push_input(const InputEvent& e) {
 void set_screen_size(int w, int h) { g_screen_w = w; g_screen_h = h; }
 int screen_width() { return g_screen_w; }
 int screen_height() { return g_screen_h; }
+void set_design_size(int w, int h) { g_design_w = w; g_design_h = h; }
+int design_width() { return g_design_w; }
+int design_height() { return g_design_h; }
+float screen_per_design() { return static_cast<float>(g_screen_h) / static_cast<float>(g_design_h); }
 }  // namespace m72::ndk
 
 // ------------------------------------------------------------------------------ ALooper

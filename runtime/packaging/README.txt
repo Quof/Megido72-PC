@@ -48,15 +48,40 @@ F1 or the menu button (top right) = Settings.   F11 or Alt+Enter = fullscreen.
 SETTINGS (F1)
 -------------
 Gameplay:  No Random Gacha (on by default): one summon banner with a free 10-pull for every
-           completed chapter or event (3 Megido you don't have + 7 orbs you don't have).
+           completed quest map area (130 in the main story) or event (3 Megido you don't have +
+           7 orbs you don't have).
            "Normal summons" brings back the game's own banners.
            No Overleveling Bosses (Hard Mode, off by default): units above a quest's recommended
            level (推奨Lv) fight at that level, with their evolution capped to match.
+           Event order (Original by default): "Story order" lists the permanent events in the
+           main story's timeline, and each one opens once you clear the main-story chapter it
+           comes after. Events you have already started stay open.
+           Widescreen (test mode, off by default, applies at the next start): the game fills the
+           whole window. 3D scenes show more; menus stay in a slightly wider column in the middle;
+           backgrounds fade into black at their sides. Some screens may look odd.
 Graphics:  window size, fullscreen, render resolution (default 3x), anti-aliasing (default 4x),
            frame rate (default 60), background.
 Sound:     master volume (the game's own BGM / voice levels are in its Options menu).
 Saves:     import save data from your phone at any time (it becomes a new save slot).
 Cheats:    Infinite ST (on by default), max all unit levels, max a unit's level.
+           ソピア shop: Free (off by default): buy anything in the ソピア交換所 without spending
+           ソピア (prices are still shown; the shop shows 99999 ソピア while this is on).
+           Enable Story Mode (Skips Gameplay) (off by default): the game's story reader instead of
+           the game - every main-story chapter unlocked, no battles. Your save is not changed;
+           turn it off to go back to the game. While it is off, the quest map's story list only
+           has the story you have played.
+
+
+IN THE GAME
+-----------
+強化 list (the 強化 button at the bottom of the screen), メギド tab: the 全員強化 button gives every
+Megido the evolution materials it can take right now, one unit after another in the list's order.
+Only materials you have are used (nothing is crafted), and only for units whose level is high
+enough. It asks first, then says how many were given. Evolving is still up to you.
+
+Events: an event's opening scene (プロローグ, played right after you start the event) can be
+watched again from the event's ストーリーを読む list (first entry of 01話) as soon as you have seen
+it. The game used to keep it locked until you cleared the event's first quest.
 
 
 WHERE THINGS ARE SAVED

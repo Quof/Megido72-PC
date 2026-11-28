@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "hle/android_ndk.h"
 #include "hle/egl_gles.h"
 #include "hle/java_android.h"
 #include "platform/window.h"
@@ -26,7 +27,7 @@ std::uint64_t g_version = 0;
 
 void render(const std::string& text) {
     const window::Rect lb = window::letterbox_pixels();
-    const float s = std::clamp(lb.w / 720.0f, 1.0f, 4.0f);   // draw at window resolution (sharp)
+    const float s = std::clamp(lb.h / 1280.0f, 1.0f, 4.0f);   // draw at window resolution (sharp)
     const int px = static_cast<int>(26 * s), pad = static_cast<int>(18 * s), border = std::max(1, static_cast<int>(2 * s));
     const auto cps = java::utf8_decode(text);
     std::vector<std::uint8_t> scratch(4, 0);
@@ -51,7 +52,7 @@ void render(const std::string& text) {
     o.version = ++g_version;
     o.dw = static_cast<float>(w) / s;   // design-space size
     o.dh = static_cast<float>(h) / s;
-    o.x = (720.0f - o.dw) / 2;
+    o.x = (static_cast<float>(ndk::design_width()) - o.dw) / 2;
     o.y = 24;
     gles::set_overlay(gles::kLayerToast, o);
 }

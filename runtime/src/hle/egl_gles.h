@@ -37,6 +37,15 @@ void present_now();
 // background, the frame and the overlays, without a game picture. Optionally saves the window as PNG.
 void present_host(const std::string& capture_png = "");
 
+// Widescreen: a backdrop (the previous frame's scene, blurred) under the game's 3D scenes, for what
+// they leave empty beyond their modelled area. Allowed (widescreen) and wanted by the scene (the
+// game patch: m72://widescreen-fill/1 or /0, the quest maps) - both are needed.
+void set_void_fill(bool allowed);
+void set_scene_fill(bool on);
+// Widescreen: the bottom bands carried on past the column (the game patch: m72://widescreen-bands/
+// "off" or "unit,xs,slope,land,foot_y,foot_alpha,foot_end_x,foot_end_y,panel_y,panel_alpha,
+// panel_end_x,panel_end_y", UI units; alpha 0 = that band is not shown).
+void set_bands(const std::string& args);
 // Render resolution (the game's screen) and the virtual 720x1280 space overlays are placed in.
 void set_game_resolution(int w, int h, int virtual_w, int virtual_h);
 std::uint64_t frames_swapped();
