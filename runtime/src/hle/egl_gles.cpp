@@ -315,7 +315,7 @@ GLuint twin_for(GLuint fb) {
     f.samples = want;
     f.w = w;
     f.h = h;
-    LOG_I("MSAA %dx on %s (%dx%d)", want, fb == 0 ? "the screen" : "a 3D render target", w, h);
+    LOG_I("MSAA %dx on %s (%dx%d, color %#x)", want, fb == 0 ? "the screen" : "a 3D render target", w, h, cfmt);
     return f.ms_fbo;
 }
 
@@ -1007,9 +1007,28 @@ HLE_FN(glFramebufferRenderbuffer) {
         drop_twin(f);
     }
 }
+// The game draws its 3D scenes into 16-bit RGB565 textures (a phone-era choice): dark scenes show 5/6-bit
+// colour steps that crawl as the camera moves. A texture attached as a colour render target is given 8
+// bits per channel instead (same size; what it held before is drawn over anyway).
+void upgrade_565_target(GLuint tex) {
+    auto it = g_tex.find(tex);
+    if (tex == 0 || it == g_tex.end() || it->second.type != 0x8363 || it->second.fmt != 0x1907) return;
+    TexInfo& t = it->second;
+    GLint prev = 0;
+    gl.GetIntegerv(0x8069 /*TEXTURE_BINDING_2D*/, &prev);
+    gl.BindTexture(kTexture2D, tex);
+    gl.TexImage2D(kTexture2D, 0, 0x8051 /*RGB8*/, t.w, t.h, 0, 0x1907, kUByte, nullptr);
+    gl.BindTexture(kTexture2D, static_cast<GLuint>(prev));
+    t.ifmt = 0x8051;
+    t.type = kUByte;
+    LOG_I("render target %dx%d: 8 bits per channel instead of RGB565", t.w, t.h);
+}
+
 HLE_FN(glFramebufferTexture2D) {
     if (!real()) return;
     use_real_target();
+    if (static_cast<GLenum>(c.x(1)) == 0x8CE0 /*COLOR_ATTACHMENT0*/ && static_cast<GLenum>(c.x(2)) == kTexture2D)
+        upgrade_565_target(static_cast<GLuint>(c.x(3)));
     gl.FramebufferTexture2D(static_cast<GLenum>(c.x(0)), static_cast<GLenum>(c.x(1)), static_cast<GLenum>(c.x(2)), static_cast<GLuint>(c.x(3)), c.i32(4));
     if (g_game_fbo && static_cast<GLenum>(c.x(1)) == 0x8CE0) {
         auto& f = g_fbos[g_game_fbo];
