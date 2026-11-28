@@ -76,6 +76,9 @@ int message_box(const std::string& title, const std::string& text, const std::ve
 std::string pick_file(const std::string& title, const std::string& filter_name, const std::string& patterns,
                       const std::string& start_dir);
 std::string pick_folder(const std::string& title, const std::string& start_dir);
+// Why the last pick_file / pick_folder showed nothing at all ("" = it was shown: chosen or cancelled),
+// e.g. a Linux desktop with no file chooser (SDL needs xdg-desktop-portal or zenity).
+std::string last_dialog_error();
 // Same, without waiting (while the game runs): `done` gets the folder ("" = cancelled), on any thread.
 void pick_folder_async(const std::string& title, const std::string& start_dir, std::function<void(const std::string&)> done);
 void set_title(const std::string& title);

@@ -1,0 +1,98 @@
+Megido 72 for PC  (メギド７２)  - version @VERSION@ (Linux, 64-bit)
+=================================================================
+
+An unofficial way to play the offline version (2.0.1) of Megido 72 on a PC. This download contains
+only the PC program. It does NOT contain the game: you need your own copy, from your own phone or
+your own download, and nothing in it is ever changed.
+
+Not made by or affiliated with DeNA or Media.Vision.
+
+
+WHAT YOU NEED
+-------------
+1. The APK: Megido 72 version 2.0.1 (the offline version). Any of these works:
+   - the XAPK file (or an APKS / APKM bundle), or
+   - one merged APK, or
+   - the three split APK files: the main APK (com.dena.a12021245.apk / base.apk),
+     config.arm64_v8a.apk and gk_asset_pack.apk. The main APK alone is not enough; if you only
+     choose it, the program asks for the other two. From a phone with the game installed:
+     adb shell pm path com.dena.a12021245   (lists the three files),  then  adb pull  each one.
+2. The offline data: the folder  Android/data/com.dena.a12021245/files  copied from your phone
+   (about 6 GB). It also holds your phone's save, which you can import.
+
+The computer needs:
+- a 64-bit x86 Linux (x86-64) with glibc 2.35 or newer: Ubuntu 22.04 or newer, Debian 12 or
+  newer, Fedora 36 or newer, Linux Mint 21 or newer, Arch, and others from 2022 on.
+- a graphics driver with OpenGL ES 3.0: Mesa (AMD, Intel) or the NVIDIA driver.
+- an X11 or Wayland desktop. Sound through PipeWire, PulseAudio or ALSA.
+Everything else the program needs is in this folder (FFmpeg for the movies is in lib/).
+
+
+STARTING
+--------
+1. Extract this archive anywhere you can write to, e.g.
+       tar xf Megido72-PC-@VERSION@-linux-x64.tar.gz
+2. Optional: put the APK / XAPK and the offline data folder ("files", or the whole
+   com.dena.a12021245 folder) inside the Megido72-PC-@VERSION@-linux-x64 folder, up to two
+   subfolders deep. They are then found automatically.
+3. Start Megido72: double-click it in your file manager, or in a terminal
+       cd Megido72-PC-@VERSION@-linux-x64
+       ./Megido72
+4. On the first start it asks for anything it did not find:
+   - "Please select the location of the APK."  -> choose your XAPK / APK
+   - "Please select the location of the offline data."  -> choose the files folder
+   - "Optionally, you can import save data from your phone."  -> choose the files folder from
+     your phone to continue your phone's save, or Skip to start a new game.
+   The first start unpacks the XAPK once (about 950 MB, a few seconds).
+   Choosing files uses your desktop's file chooser (xdg-desktop-portal, or zenity). If your
+   system has neither, put the files (or links to them) in the program's folder as in step 2:
+       ln -s /path/to/megido-72-2-0-1.xapk /path/to/files .
+5. Later starts show the launcher: Start new save / Select existing save.
+
+
+CONTROLS
+--------
+Mouse: left click = tap (hold to drag), right click / Esc / Backspace = Back.
+Controller: left stick / D-pad = cursor, A = tap, B = Back, right stick = swipe.
+F1 or the menu button (top right) = Settings.   F11 or Alt+Enter = fullscreen.
+
+
+SETTINGS (F1)
+-------------
+Gameplay:  No Random Gacha (on by default): one summon banner with a free 10-pull for every
+           completed chapter or event (3 Megido you don't have + 7 orbs you don't have).
+           "Normal summons" brings back the game's own banners.
+           No Overleveling Bosses (Hard Mode, off by default): units above a quest's recommended
+           level (推奨Lv) fight at that level, with their evolution capped to match.
+Graphics:  window size, fullscreen, render resolution (default 3x), anti-aliasing (default 4x),
+           frame rate (default 60), background.
+Sound:     master volume (the game's own BGM / voice levels are in its Options menu).
+Saves:     import save data from your phone at any time (it becomes a new save slot).
+Cheats:    Infinite ST (on by default), max all unit levels, max a unit's level.
+
+
+WHERE THINGS ARE SAVED
+----------------------
+Everything stays in this folder: settings.ini, saves/ (one folder per save slot), cache/ (the
+unpacked APKs) and m72host.log. If the folder is read-only, they go to ~/.local/share/megido72
+($XDG_DATA_HOME/megido72). To choose different game files, delete the game_package / game_data
+lines in settings.ini. Deleting a save in the launcher moves it to the Trash.
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+m72host.log (in this folder) records what happened; include it if you report a problem. Starting
+./Megido72 from a terminal also shows it there.
+- "no OpenGL ES context": install or update the graphics driver (Mesa: the mesa / libgl1-mesa-dri
+  and libegl packages; NVIDIA: the proprietary driver).
+- No window on a Wayland desktop: try  SDL_VIDEO_DRIVER=x11 ./Megido72  (or the other way round).
+- Slow on a laptop with two GPUs: start it on the fast one, e.g.  prime-run ./Megido72  or
+  DRI_PRIME=1 ./Megido72 .
+- Lower Settings > Graphics > render resolution / anti-aliasing on slow integrated graphics.
+
+
+LICENSES
+--------
+This program includes third-party software (SDL, FFmpeg, dynarmic and others) and the M PLUS 1p
+font; see the LICENSES folder. FFmpeg is included as separate shared libraries (lib/) under the
+LGPL.

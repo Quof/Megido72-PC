@@ -21,12 +21,7 @@ stb (image,        images, screenshots, text        Public domain/MIT   stb.txt
 FFmpeg 8.1         movie playback                   LGPL-3.0            FFmpeg.txt
 M PLUS 1p (subset) the program's own UI font        SIL OFL 1.1         M_PLUS_1p_OFL.txt
 
-FFmpeg is included unmodified as separate shared libraries (avcodec-62.dll, avformat-62.dll,
-avutil-60.dll, swresample-6.dll, swscale-9.dll): the LGPL "win64-lgpl-shared" build of FFmpeg
-n8.1 by BtbN (https://github.com/BtbN/FFmpeg-Builds). Its source code is available from
-https://ffmpeg.org/download.html (release n8.1, https://git.ffmpeg.org/ffmpeg.git) and the build
-scripts from https://github.com/BtbN/FFmpeg-Builds. You may replace these DLLs with your own
-compatible build.
+@FFMPEG@
 
 The game itself (Megido 72, © DeNA / Media.Vision) is not included and is not covered by any of
 these licenses; each player uses their own copy.

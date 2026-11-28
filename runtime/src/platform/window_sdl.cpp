@@ -114,10 +114,14 @@ bool create(int game_w, int game_h, const char* title, const WindowOptions& o) {
     g_game_w = game_w;
     g_game_h = game_h;
     g_native = o.native_scale;
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LOG_E("SDL_Init failed: %s", SDL_GetError());
         return false;
     }
+    // Controllers and sound are optional: the game still runs without them (e.g. a Linux system with
+    // no audio libraries at all; the game's sound is then silent, see hle/opensl.cpp).
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) LOG_W("controllers unavailable: %s", SDL_GetError());
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) LOG_W("audio unavailable: %s", SDL_GetError());
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
@@ -438,12 +442,17 @@ bool pump(const Handlers& h, int timeout_ms) {
 namespace {
 struct DialogState {
     std::atomic<bool> done{false};
-    std::string result;
+    std::string result, error;
 };
+std::string g_dialog_error;   // of the last blocking picker (main thread)
 void SDLCALL dialog_done(void* user, const char* const* files, int) {
     auto* st = static_cast<DialogState*>(user);
     if (files && files[0]) st->result = files[0];
-    else if (!files) LOG_W("file dialog: %s", SDL_GetError());
+    else if (!files) {
+        st->error = SDL_GetError();
+        if (st->error.empty()) st->error = "no file chooser";
+        LOG_W("file dialog: %s", st->error.c_str());
+    }
     st->done = true;
 }
 std::string run_dialog(SDL_FileDialogType type, const std::string& title, const SDL_DialogFileFilter* filters, int nfilters,
@@ -464,9 +473,12 @@ std::string run_dialog(SDL_FileDialogType type, const std::string& title, const 
         SDL_Delay(15);
     }
     SDL_DestroyProperties(p);
+    g_dialog_error = st.error;
     return st.result;
 }
 }  // namespace
+
+std::string last_dialog_error() { return g_dialog_error; }
 
 int message_box(const std::string& title, const std::string& text, const std::vector<std::string>& buttons, bool warning,
                 int enter_button) {
