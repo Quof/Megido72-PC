@@ -213,7 +213,9 @@ void callback_thread() {
             for (auto& [cell, o] : g_objects) {
                 if (!o->player) continue;
                 Player& p = *o->player;
-                if (p.pending.empty()) continue;
+                // like OpenSL: no buffer callbacks for a player that is stopped or paused (the game
+                // stops a stream, then frees its decoder; a late callback would decode freed memory)
+                if (p.pending.empty() || p.state != kPlaying) continue;
                 const std::uint64_t c = consumed(p);
                 while (!p.pending.empty() && p.pending.front() <= c) {
                     p.pending.pop_front();
@@ -228,7 +230,7 @@ void callback_thread() {
             {
                 std::lock_guard lk(g_mu);
                 auto p = c.p.lock();
-                if (!p || p->gen != c.gen) continue;   // destroyed, cleared or stopped meanwhile
+                if (!p || p->gen != c.gen || p->state != kPlaying) continue;   // destroyed, cleared or stopped meanwhile
             }
             guest_call(c.cb, {c.caller, c.ctx});
         }
