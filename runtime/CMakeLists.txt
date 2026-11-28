@@ -126,12 +126,13 @@ if(M72_WITH_FFMPEG)
     endif()
 endif()
 
-# Window background artwork (original placeholder, tools/scripts/make_background.py) and the window
-# icon, next to the exe.
+# Window background artwork (original placeholder, tools/scripts/make_background.py), the window
+# icon and the UI font (M PLUS 1p subset, SIL OFL; tools/scripts/make_ui_font.py), next to the exe.
 add_custom_command(TARGET m72host POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:m72host>/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/assets/background.jpg"
-            "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png" "$<TARGET_FILE_DIR:m72host>/assets")
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png" "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui_font.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui_font_OFL.txt" "$<TARGET_FILE_DIR:m72host>/assets")
 
 # Game patches (Python, run inside the game's own interpreter) are built into the executable.
 set(M72_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/m72_patches.py")

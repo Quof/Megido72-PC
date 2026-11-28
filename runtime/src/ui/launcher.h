@@ -1,26 +1,42 @@
 #pragma once
-// The launcher screen shown in the game window before the game starts: start a new save, or select
-// an existing save slot (play / delete). Also the progress screen while the game files are prepared.
-// Main thread only; the game's runtime is not running yet (see gles::present_host).
+// The program's own screens in the game window, before the game starts: the launcher (start a new
+// save, or select an existing save slot: play / delete), first-start setup questions and messages
+// (ask), and the progress screen while the game files are prepared. Drawn in the launcher's look with
+// the program's UI font. Main thread only; the game's runtime is not running yet (gles::present_host).
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "app/save_slots.h"
 
 namespace m72::ui::launcher {
 
+// Testing: scripted input for all of these screens, in order: "wait:FRAMES", "tap:X:Y" (720x1280
+// design space), "key:back", "key:enter", "menu" (F1), "click:X:Y" (window pixels, for the Settings
+// menu), "shot:FILE" (window capture).
+void set_script(const std::vector<std::string>& steps);
+
 struct Options {
     std::string saves_root;
-    bool phone_save = false;            // the game data folder holds a phone save that can be continued
-    std::vector<std::string> script;    // testing: "wait:FRAMES", "tap:X:Y" (720x1280 space), "key:back", "shot:FILE"
 };
 
 struct Result {
     bool quit = true;                   // the window was closed / Quit
-    app::slots::Slot slot;              // the slot to play (created for "Start new save" / the phone save)
+    app::slots::Slot slot;              // the slot to play (created for "Start new save")
 };
 
 Result run(const Options& o);
+
+// A message with buttons stacked below it. Returns the index of the chosen button, or -1 when the
+// window was closed. Enter = the first button, Esc / Backspace / right click = the last one.
+struct Dialog {
+    std::string heading;                                // optional, above the text
+    std::string text;                                   // "\n" = new line, "\n\n" = new paragraph
+    std::vector<std::pair<std::string, bool>> steps;    // optional checklist: {label, done}
+    std::vector<std::string> buttons;
+    bool danger = false;                                // the first button deletes something (red)
+};
+int ask(const Dialog& d);
 
 // Progress screen (main thread; call again to update). fraction < 0: no bar. Returns false once the
 // player closed the window.

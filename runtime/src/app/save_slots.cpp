@@ -1,6 +1,7 @@
 #include "app/save_slots.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -19,6 +20,9 @@ std::string U(const fs::path& p) {
     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
 }
 std::int64_t now() { return static_cast<std::int64_t>(std::time(nullptr)); }
+std::atomic<unsigned> g_generation{0};
+// The save area's copy of the game data folder (guest /storage/emulated/0/Android/data/<pkg>/files).
+const char kFilesArea[] = "storage_emulated_0_Android_data_com.dena.a12021245_files";
 
 std::string read_text(const fs::path& p) {
     std::string s;
@@ -57,7 +61,8 @@ std::int64_t num(const std::string& s) {
 
 void save_meta(const Slot& s) {
     const std::string text = "# m72host save slot\nlabel = " + s.label + "\nkind = " + (s.imported ? "imported" : "new") +
-                             "\ncreated = " + std::to_string(s.created) + "\nlast_played = " + std::to_string(s.last_played) + "\n";
+                             (s.own_copy ? "\ncopy = 1" : "") + "\ncreated = " + std::to_string(s.created) +
+                             "\nlast_played = " + std::to_string(s.last_played) + "\n";
     if (std::FILE* f = platform::fopen_utf8(U(P(s.dir) / "slot.ini"), "wb")) {
         std::fwrite(text.data(), 1, text.size(), f);
         std::fclose(f);
@@ -74,7 +79,7 @@ void load_game_info(Slot& s) {
 std::int64_t folder_time(const fs::path& d) {
     // newest of the folder and the game's main save file
     std::int64_t t = platform::stat_utf8(U(d)).mtime;
-    const auto st = platform::stat_utf8(U(d / "storage_emulated_0_Android_data_com.dena.a12021245_files" / "_xxx_user_data"));
+    const auto st = platform::stat_utf8(U(d / kFilesArea / "_xxx_user_data"));
     if (st.exists) t = std::max(t, st.mtime);
     return t > 0 ? t : now();
 }
@@ -112,6 +117,7 @@ std::vector<Slot> list(const std::string& root_s) {
         s.dir = U(de.path());
         s.label = value(meta, "label");
         s.imported = value(meta, "kind") == "imported";
+        s.own_copy = value(meta, "copy") == "1";
         s.created = num(value(meta, "created"));
         s.last_played = num(value(meta, "last_played"));
         if (s.label.empty()) s.label = s.id;
@@ -138,14 +144,51 @@ Slot create(const std::string& root_s, bool imported, const std::string& label) 
     s.created = s.last_played = now();
     fs::create_directories(P(s.dir), ec);
     save_meta(s);
+    ++g_generation;
     LOG_I("save slots: created %s (%s)", s.id.c_str(), imported ? "continues the phone save" : "new game");
     return s;
 }
+
+std::string import_save(const std::string& root_s, const std::string& files_dir, Slot* out) {
+    const fs::path src = P(files_dir);
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (const auto& de : fs::directory_iterator(src, ec))
+        if (de.is_regular_file(ec) && U(de.path().filename()).rfind("_xxx_", 0) == 0) files.push_back(de.path());
+    if (std::none_of(files.begin(), files.end(), [](const fs::path& f) { return f.filename() == "_xxx_user_data"; }))
+        return "This folder has no Megido 72 save (_xxx_user_data).";
+    // "Phone save", "Phone save 2", ...
+    std::string label = "Phone save";
+    const std::vector<Slot> existing = list(root_s);
+    for (int n = 2; std::any_of(existing.begin(), existing.end(), [&](const Slot& s) { return s.label == label; }); ++n)
+        label = "Phone save " + std::to_string(n);
+    Slot s = create(root_s, true, label);
+    s.own_copy = true;
+    const fs::path dst = P(s.dir) / kFilesArea;
+    fs::create_directories(dst, ec);
+    for (const fs::path& f : files) {
+        fs::copy_file(f, dst / f.filename(), fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            LOG_E("save import: copying %s failed: %s", U(f).c_str(), ec.message().c_str());
+            fs::remove_all(P(s.dir), ec);
+            ++g_generation;
+            return "The save could not be copied (" + U(f.filename()) + ").";
+        }
+    }
+    save_meta(s);
+    ++g_generation;
+    LOG_I("save slots: imported %zu save files from %s into %s \"%s\"", files.size(), files_dir.c_str(), s.id.c_str(), s.label.c_str());
+    if (out) *out = s;
+    return "";
+}
+
+unsigned generation() { return g_generation.load(); }
 
 bool remove(const Slot& s, bool permanent) {
     const fs::path d = P(s.dir);
     std::error_code ec;
     if (s.dir.empty() || !fs::exists(d / "slot.ini", ec)) return false;   // only ever slot folders
+    ++g_generation;
     if (!permanent) {
         const bool ok = platform::move_to_trash(s.dir);
         LOG_I("save slots: %s %s", s.id.c_str(), ok ? "moved to the trash" : "could not be moved to the trash");

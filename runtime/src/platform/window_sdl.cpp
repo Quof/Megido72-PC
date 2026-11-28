@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -481,6 +482,26 @@ std::string pick_file(const std::string& title, const std::string& filter_name, 
 
 std::string pick_folder(const std::string& title, const std::string& start_dir) {
     return run_dialog(SDL_FILEDIALOG_OPENFOLDER, title, nullptr, 0, start_dir);
+}
+
+void pick_folder_async(const std::string& title, const std::string& start_dir, std::function<void(const std::string&)> done) {
+    struct Async {
+        std::function<void(const std::string&)> done;
+        SDL_PropertiesID props;
+    };
+    auto* a = new Async{std::move(done), SDL_CreateProperties()};
+    if (g_win) SDL_SetPointerProperty(a->props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, g_win);
+    if (!start_dir.empty()) SDL_SetStringProperty(a->props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, start_dir.c_str());
+    SDL_SetStringProperty(a->props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
+    SDL_ShowFileDialogWithProperties(
+        SDL_FILEDIALOG_OPENFOLDER,
+        [](void* user, const char* const* files, int) {
+            std::unique_ptr<Async> a(static_cast<Async*>(user));
+            if (!files) LOG_W("folder dialog: %s", SDL_GetError());
+            a->done(files && files[0] ? files[0] : "");
+            SDL_DestroyProperties(a->props);
+        },
+        a, a->props);
 }
 
 void set_title(const std::string& title) {

@@ -73,6 +73,8 @@ int message_box(const std::string& title, const std::string& text, const std::ve
 std::string pick_file(const std::string& title, const std::string& filter_name, const std::string& patterns,
                       const std::string& start_dir);
 std::string pick_folder(const std::string& title, const std::string& start_dir);
+// Same, without waiting (while the game runs): `done` gets the folder ("" = cancelled), on any thread.
+void pick_folder_async(const std::string& title, const std::string& start_dir, std::function<void(const std::string&)> done);
 void set_title(const std::string& title);
 
 // Keyboard/IME text entry (main thread). `game_rect` places the IME candidate window.

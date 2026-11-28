@@ -49,5 +49,8 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
 
 // True if the data folder holds a phone save (the game's "_xxx_" save keys).
 bool has_phone_save(const std::string& files_dir);
+// Checks a folder chosen as save data: the phone's "files" folder (or a folder containing it, like
+// check_data) with _xxx_user_data. On success sets *files to the folder holding the save files.
+std::string check_save(const std::string& path, std::string* files);
 
 }  // namespace m72::app::gamefiles

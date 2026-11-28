@@ -25,15 +25,18 @@ _Not yet verified on Linux (no WSL2/CI on the dev machine yet); the code has no 
 outside `src/platform/win32`._
 
 ## Run
-Each player uses **their own copy** of the game: the Megido 72 **2.0.1 XAPK** (the offline version)
-and the **game data folder** from their phone (`Android/data/com.dena.a12021245/files`, ~6 GB: the
-downloaded data and the save). Neither is ever modified.
+Each player uses **their own copy** of the game, two components: **the APK** (Megido 72 **2.0.1**,
+the offline version: the XAPK or its APKs, see below) and **the offline data**, the game data folder
+from their phone (`Android/data/com.dena.a12021245/files`, ~6 GB). Neither is ever modified.
 
 **Standalone (portable) use:** put `m72host.exe` (with its DLLs and `assets/`) in a folder, and the
-XAPK and the data folder next to it (or in subfolders up to two levels down, e.g.
+APK and the offline data next to it (or in subfolders up to two levels down, e.g.
 `com.dena.a12021245/files`): they are found automatically. Otherwise the first start asks for them
-(a message box, then the Windows file / folder picker) and remembers them in `settings.ini`
-(`game_package`, `game_data`; delete those lines to choose again). The XAPK's APKs are compressed
+in the window ("The game needs two components to run: the APK and the offline data. Please select
+the location of the APK." / "... of the offline data.", then the Windows file / folder picker) and
+remembers them in `settings.ini` (`game_package`, `game_data`; delete those lines to choose again).
+The first start then offers to **import save data from your phone** (choose the phone's `files`
+folder, usually the offline data folder itself) or **Skip** to start a new game. The XAPK's APKs are compressed
 inside it, so the first start unpacks them once to `cache/apk` (~950 MB, a few seconds, progress
 screen). Settings, saves (`saves/`), the cache and `m72host.log` stay in the program's folder; if it
 is read-only they go to `%APPDATA%\Megido72` (Linux: `~/.local/share/megido72`).
@@ -55,16 +58,24 @@ is only in the asset pack (the phone's data folder does not have it). From a pho
 installed, `adb shell pm path com.dena.a12021245` lists the three files and `adb pull` copies them.
 Split APKs chosen from different folders are remembered as one `game_package` line joined with `|`.
 
-**Save slots:** the launcher screen in the window offers **Start new save** (a new game from the
+**Save slots:** later starts show the launcher screen: **Start new save** (a new game from the
 prologue) and **Select existing save**: every slot with the player's name, rank and when it was last
 played; click one to continue it, or **Delete** it (asks first; the folder goes to the Recycle Bin).
-If the data folder holds a phone save, the list also offers **Phone save** (continue it on the PC; the
-phone files are copied on write, never changed). Each slot is a folder `saves/slotN` with `slot.ini`;
-the game patch writes the player's name/rank to the slot whenever the game saves.
+**Settings > Saves > Import save data from your phone...** imports a phone save at any time (also
+while playing; it becomes a new slot, "Phone save 2", ...). Importing copies the phone's `_xxx_`
+save files (~240 KB) into the slot, so each slot is a complete save of its own; the offline data
+folder's own save files are never used directly. Each slot is a folder `saves/slotN` with
+`slot.ini`; the game patch writes the player's name/rank to the slot whenever the game saves.
+
+All of these screens (setup questions, messages, launcher, delete confirmation, progress) are drawn
+in the game window, in the program's own UI font (`assets/ui_font.ttf`, a subset of M PLUS 1p, SIL
+Open Font License; `tools/scripts/make_ui_font.py`), so they work before the game's APK is known.
+Only the file / folder pickers are the system's.
 
 **Development checkout** (no game files next to the exe, but `work/apk2/xapk` and
 `com.dena.a12021245/files` up the tree): settings `runtime/settings.ini`, slots in `runtime/save/`
-(the old `continue` and `newgame` profile folders became the slots "Phone save" and "New game").
+(the old `continue` and `newgame` profile folders became the slots "Phone save" and "New game";
+"Phone save" still reads the save in the data folder, copy-on-write).
 ```powershell
 build-win\m72host.exe                      # launcher: new save / select a save
 build-win\m72host.exe --slot slot3         # play a slot directly
@@ -108,7 +119,7 @@ window); started from a terminal it prints its log there too.
 | `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
 | `src/app/game_files.*` | finding/checking the player's game (XAPK / APKS / APKM, merged or split APKs, by content) and data folder; unpacking a bundle's APKs to the cache |
 | `src/app/save_slots.*` | save slots: folders + `slot.ini`, player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
-| `src/ui/launcher.*` | the launcher screen (start new save / select existing save / delete) and the progress screen, drawn before the game starts (`gles::present_host`) |
+| `src/ui/launcher.*` | the program's own screens before the game starts (`gles::present_host`): launcher (start new save / select existing save / delete), first-start questions and messages (`ask`), progress |
 | `src/app/game_patches.*`, `patches/m72_patches.py` | game patches run inside the game's own Python (see below) |
 | `patches/debug/*.py` | debug helpers for `--py` (scene/state tracer, jump to an opening step) |
 | `src/platform/window_sdl.cpp` | SDL3 window, GLES context, letterbox, mouse/keyboard/controller input, text input/IME |
@@ -239,4 +250,5 @@ stereo at the device rate); `--py patches/debug/trace_sound.py` logs the game's 
 `--scale fit|native`, `--profile NAME`, `--background`, `--click F:X:Y`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
 folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`, `--game FILE` (the XAPK / APKS /
 APKM, a merged APK, a split APK or their folder; repeat it to give split APKs one by one), `--data DIR` (the game data folder), `--slot ID` (skip the launcher),
-`--launcher-script "wait:N;tap:X:Y;key:back;shot:FILE"` (drive the launcher in tests).
+`--launcher-script "wait:N;tap:X:Y;key:back;key:enter;menu;click:PX:PY;shot:FILE"` (drive the
+launcher, setup screens and Settings menu in tests).

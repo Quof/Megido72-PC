@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "app/frame_rate.h"
+#include "app/game_files.h"
+#include "app/save_slots.h"
 #include "core/log.h"
 #include "hle/android_ndk.h"
 #include "hle/audio.h"
@@ -26,11 +28,11 @@ const Preset kPresets[] = {
 const float kRenderScales[] = {0.0f, 1.0f, 1.5f, 2.0f, 3.0f};   // 0 = match the window
 const int kFpsChoices[] = {30, 60, 120, 0};                     // 0 = display refresh
 const int kMsaaChoices[] = {0, 2, 4, 8};
-const char* const kTabs[] = {"Gameplay", "Graphics", "Sound", "Controls", "Cheats"};
-enum Tab { kGameplay, kGraphics, kSound, kControls, kCheats, kTabCount };
+const char* const kTabs[] = {"Gameplay", "Graphics", "Sound", "Controls", "Saves", "Cheats"};
+enum Tab { kGameplay, kGraphics, kSound, kControls, kSaves, kCheats, kTabCount };
 const float kCursorSpeeds[] = {550.0f, 900.0f, 1400.0f};
 
-enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, Close };
+enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave, Close };
 enum class Kind { Header, Option, Stepper, Note, Button, Segments };
 struct Row {
     Kind kind;
@@ -62,6 +64,12 @@ struct HitRow { float y0, y1; Row row; std::vector<std::pair<float, float>> seg_
 app::Settings g_saved;        // settings.ini contents (no command-line overrides)
 float g_running_render = 0;   // render scale this session started with (changes apply on restart)
 std::vector<HitRow> g_hits;
+// Saves page: importing a phone save into a new slot (the folder picker runs without blocking).
+std::string g_saves_root, g_pick_start;
+bool g_game_running = false;
+bool g_import_request = false, g_import_busy = false, g_import_done = false;
+std::string g_import_folder;                 // from the picker ("" = cancelled)
+std::vector<std::string> g_import_status;    // shown under the button
 
 std::vector<Row> page_rows() {
     std::vector<Row> r;
@@ -140,6 +148,21 @@ std::vector<Row> page_rows() {
         r.push_back({Kind::Header, "Battle"});
         r.push_back({Kind::Note, "Coming soon."});
         break;
+    case kSaves:
+        r.push_back({Kind::Header, "Import save data"});
+        if (g_saves_root.empty()) {
+            r.push_back({Kind::Note, "Available once the game files are set up."});
+            break;
+        }
+        r.push_back({Kind::Button, g_import_busy ? "Choosing a folder..." : "Import save data from your phone...", false,
+                     g_import_busy ? Act::None : Act::ImportSave});
+        if (g_import_status.empty()) {
+            r.push_back({Kind::Note, "Choose the folder copied from your phone:"});
+            r.push_back({Kind::Note, "Android/data/com.dena.a12021245/files"});
+            r.push_back({Kind::Note, "The save becomes a new save slot."});
+        }
+        for (const std::string& line : g_import_status) r.push_back({Kind::Note, line});
+        break;
     case kCheats:
         r.push_back({Kind::Header, "Units"});
         r.push_back({Kind::Note, "Coming soon: max the level of a selected"});
@@ -169,11 +192,11 @@ void boxed(Img& px, int w, int h, std::uint32_t bg, std::uint32_t border, int t)
     fill(px, w, h, t, t, w - t, h - t, bg);
 }
 float text(Img& px, int w, int h, float x, float y, int size, const std::string& s, std::uint32_t rgb) {
-    return java::draw_text(px, w, h, x, y, size, "", java::utf8_decode(s), rgb).back();
+    return java::draw_text(px, w, h, x, y, size, java::kUiFont, java::utf8_decode(s), rgb).back();
 }
 float measure(int size, const std::string& s) {
     Img scratch(4, 0);
-    return java::draw_text(scratch, 1, 1, 0, 0, size, "", java::utf8_decode(s), 0).back();
+    return java::draw_text(scratch, 1, 1, 0, 0, size, java::kUiFont, java::utf8_decode(s), 0).back();
 }
 
 void publish(const Img& px, int w, int h, float x, float y) {
@@ -393,6 +416,11 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         g_s.cursor_speed = r.arg;
         window::set_cursor_speed(kCursorSpeeds[r.arg]);
         break;
+    case Act::ImportSave:
+        g_import_request = true;   // the picker is opened by tick(), outside this lock
+        g_import_status.clear();
+        g_dirty = true;
+        return;
     case Act::Close:
         g_open = false;
         g_dirty = true;
@@ -426,8 +454,66 @@ std::string background_path(const std::string& setting) {
     return setting;
 }
 
-void tick() {
+namespace {
+// The folder picker's answer: copy the save into a new slot.
+void finish_import_locked() {
+    g_import_done = false;
+    g_import_busy = false;
+    g_dirty = true;
+    if (g_import_folder.empty()) return;   // cancelled
+    std::string files;
+    std::string why = app::gamefiles::check_save(g_import_folder, &files);
+    app::slots::Slot slot;
+    if (why.empty()) why = app::slots::import_save(g_saves_root, files, &slot);
+    if (!why.empty()) {
+        LOG_W("settings: save import from %s: %s", g_import_folder.c_str(), why.c_str());
+        g_import_status = {"No Megido 72 save was found there.", "Choose the files folder from your phone",
+                           "(it contains _xxx_user_data)."};
+        return;
+    }
+    g_import_status = {"Imported as \"" + slot.label + "\"."};
+    if (g_game_running) {
+        g_import_status.push_back("To play it, restart the game and choose it");
+        g_import_status.push_back("in Select existing save.");
+    } else {
+        g_import_status.push_back("It is in Select existing save.");
+    }
+}
+}  // namespace
+
+void set_saves(const std::string& saves_root, const std::string& pick_start) {
     std::lock_guard lk(g_mu);
+    g_saves_root = saves_root;
+    g_pick_start = pick_start;
+    g_dirty = true;
+}
+
+namespace {
+void start_import_picker() {
+    std::string start;
+    {
+        std::lock_guard lk(g_mu);
+        if (!g_import_request || g_import_busy) {
+            g_import_request = false;
+            return;
+        }
+        g_import_request = false;
+        g_import_busy = true;
+        start = g_pick_start;
+    }
+    LOG_I("settings: import save data - choosing a folder");
+    window::pick_folder_async("Select your save data (com.dena.a12021245/files from your phone)", start, [](const std::string& folder) {
+        std::lock_guard lk(g_mu);
+        g_import_folder = folder;
+        g_import_done = true;
+    });
+}
+}  // namespace
+
+void tick() {
+    start_import_picker();
+    std::lock_guard lk(g_mu);
+    if (g_import_done) finish_import_locked();
     int pw = 0, ph = 0;
     window::drawable_size(&pw, &ph);
     if (pw != g_pw || ph != g_ph || window::fullscreen() != g_fs) g_dirty = true;
@@ -502,6 +588,7 @@ void remember_game_files(const std::string& package, const std::string& data) {
 
 void game_started() {
     std::lock_guard lk(g_mu);
+    g_game_running = true;
     g_running_render = g_s.render_scale;
     g_dirty = true;
 }

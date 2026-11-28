@@ -8,6 +8,7 @@
 /BlueStacks*
 *.apk
 *.apks
+*.apkm
 *.xapk
 *.obb
 *.mvgl

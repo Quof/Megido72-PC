@@ -26,6 +26,7 @@
 #include "media/movie.h"
 #include "app/android_app.h"
 #include "hle/vfs.h"
+#include "platform/platform.h"
 #include "ui/edit_box.h"
 #include "ui/toast.h"
 
@@ -95,9 +96,28 @@ struct Font {
 };
 std::mutex g_font_mu;
 std::unordered_map<std::string, std::unique_ptr<Font>> g_fonts;
+std::string g_ui_font_path;
+std::unique_ptr<Font> g_ui_font;
+
+Font* ui_font_locked() {
+    if (!g_ui_font && !g_ui_font_path.empty()) {
+        g_ui_font = std::make_unique<Font>();
+        if (std::FILE* fp = platform::fopen_utf8(g_ui_font_path, "rb")) {
+            std::uint8_t buf[65536];
+            for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, fp)) > 0;) g_ui_font->data.insert(g_ui_font->data.end(), buf, buf + n);
+            std::fclose(fp);
+        }
+        Font& f = *g_ui_font;
+        f.ok = !f.data.empty() && stbtt_InitFont(&f.info, f.data.data(), stbtt_GetFontOffsetForIndex(f.data.data(), 0));
+        if (f.ok) stbtt_GetFontVMetrics(&f.info, &f.ascent, &f.descent, &f.line_gap);
+        LOG_I("UI font %s: %s", g_ui_font_path.c_str(), f.ok ? "loaded" : "FAILED");
+    }
+    return g_ui_font && g_ui_font->ok ? g_ui_font.get() : nullptr;
+}
 
 Font* font(const std::string& asset) {
     std::lock_guard lk(g_font_mu);
+    if (asset == kUiFont || apk::assets().size() == 0) return ui_font_locked();   // ours, or no game APK yet
     auto& f = g_fonts[asset];
     if (!f) {
         f = std::make_unique<Font>();
@@ -107,7 +127,7 @@ Font* font(const std::string& asset) {
         if (f->ok) stbtt_GetFontVMetrics(&f->info, &f->ascent, &f->descent, &f->line_gap);
         LOG_I("font %s: %s", asset.c_str(), f->ok ? "loaded" : "FAILED");
     }
-    return f->ok ? f.get() : nullptr;
+    return f->ok ? f.get() : ui_font_locked();
 }
 
 std::vector<std::uint32_t> utf8_codepoints(const std::string& s) {
@@ -204,6 +224,14 @@ Value char2bitmap(Object*, std::vector<Value>& a) {
 
 }  // namespace
 
+void set_ui_font(const std::string& host_path) {
+    std::lock_guard lk(g_font_mu);
+    g_ui_font_path = host_path;
+    g_ui_font.reset();
+}
+
+bool have_font() { return font(kUiFont) != nullptr || apk::assets().size() > 0; }
+
 std::vector<std::uint32_t> utf8_decode(const std::string& s) { return utf8_codepoints(s); }
 
 std::string utf8_encode(const std::vector<std::uint32_t>& cps) {
@@ -237,21 +265,31 @@ std::vector<float> draw_text(std::vector<std::uint8_t>& rgba, int w, int h, floa
         stops.assign(cps.size() + 1, x);
         return stops;
     }
+    // The UI font has no kanji: those come from the game's font when it is loaded.
+    Font* alt = font_asset == kUiFont && apk::assets().size() > 0 ? font("") : nullptr;
+    if (alt == f) alt = nullptr;
     const Metrics m = metrics_for(f, px);
+    const Metrics ma = alt ? metrics_for(alt, px) : m;
     const float baseline = top + static_cast<float>(m.height) - m.descent;
     const float cr = static_cast<float>((rgb >> 16) & 0xFF), cg = static_cast<float>((rgb >> 8) & 0xFF),
                 cb = static_cast<float>(rgb & 0xFF);
     for (std::size_t i = 0; i < cps.size(); ++i) {
         stops.push_back(x);
         const int cp = static_cast<int>(cps[i]);
+        Font* gf = f;
+        const Metrics* gm = &m;
+        if (alt && stbtt_FindGlyphIndex(&f->info, cp) == 0 && stbtt_FindGlyphIndex(&alt->info, cp) != 0) {
+            gf = alt;
+            gm = &ma;
+        }
         int adv, lsb, x0, y0, x1, y1;
-        stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
+        stbtt_GetCodepointHMetrics(&gf->info, cp, &adv, &lsb);
         const float fx = x - std::floor(x);
-        stbtt_GetCodepointBitmapBoxSubpixel(&f->info, cp, m.scale, m.scale, fx, 0, &x0, &y0, &x1, &y1);
+        stbtt_GetCodepointBitmapBoxSubpixel(&gf->info, cp, gm->scale, gm->scale, fx, 0, &x0, &y0, &x1, &y1);
         const int gw = x1 - x0, gh = y1 - y0;
         if (gw > 0 && gh > 0) {
             std::vector<std::uint8_t> g(static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh));
-            stbtt_MakeCodepointBitmapSubpixel(&f->info, g.data(), gw, gh, gw, m.scale, m.scale, fx, 0, cp);
+            stbtt_MakeCodepointBitmapSubpixel(&gf->info, g.data(), gw, gh, gw, gm->scale, gm->scale, fx, 0, cp);
             const int ox = static_cast<int>(std::floor(x)) + x0, oy = static_cast<int>(baseline) + y0;
             for (int yy = 0; yy < gh; ++yy)
                 for (int xx = 0; xx < gw; ++xx) {
@@ -266,8 +304,9 @@ std::vector<float> draw_text(std::vector<std::uint8_t>& rgba, int w, int h, floa
                     d[3] = 255;
                 }
         }
-        x += static_cast<float>(adv) * m.scale;
-        if (i + 1 < cps.size()) x += static_cast<float>(stbtt_GetCodepointKernAdvance(&f->info, cp, static_cast<int>(cps[i + 1]))) * m.scale;
+        x += static_cast<float>(adv) * gm->scale;
+        if (i + 1 < cps.size() && gf == f)
+            x += static_cast<float>(stbtt_GetCodepointKernAdvance(&f->info, cp, static_cast<int>(cps[i + 1]))) * m.scale;
     }
     stops.push_back(x);
     return stops;

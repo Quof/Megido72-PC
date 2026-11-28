@@ -11,6 +11,12 @@ namespace m72::java {
 std::vector<float> draw_text(std::vector<std::uint8_t>& rgba, int w, int h, float x, float top, int px,
                              const std::string& font_asset, const std::vector<std::uint32_t>& cps,
                              std::uint32_t rgb);
+// The program's own UI font (assets/ui_font.ttf: M PLUS 1p, Latin + kana + symbols), for the
+// launcher, dialogs and Settings menu: pass kUiFont as font_asset. Characters it lacks come from the
+// game's font once the game's APK is loaded. Before that, every font request falls back to it.
+inline constexpr char kUiFont[] = "ui";
+void set_ui_font(const std::string& host_path);
+bool have_font();   // true when text can be drawn (the UI font or the game's)
 std::vector<std::uint32_t> utf8_decode(const std::string& s);
 std::string utf8_encode(const std::vector<std::uint32_t>& cps);
 

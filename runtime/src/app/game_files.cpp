@@ -377,4 +377,18 @@ bool has_phone_save(const std::string& files) {
     return is_file(P(files) / "_xxx_user_data");
 }
 
+std::string check_save(const std::string& path, std::string* files) {
+    const fs::path d = P(path);
+    if (!is_dir(d)) return "The folder does not exist.";
+    for (const fs::path& c : {d, d / "files", d / "com.dena.a12021245" / "files", d / "Android" / "data" / "com.dena.a12021245" / "files",
+                              d / "data" / "com.dena.a12021245" / "files"}) {
+        if (is_file(c / "_xxx_user_data")) {
+            if (files) *files = U(fs::weakly_canonical(c));
+            return "";
+        }
+    }
+    return "There is no Megido 72 save in this folder. Choose the folder Android/data/com.dena.a12021245/files "
+           "copied from your phone (it contains _xxx_user_data).";
+}
+
 }  // namespace m72::app::gamefiles
