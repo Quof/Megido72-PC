@@ -223,6 +223,26 @@ void Runtime::dump_backtrace(GuestCpu& cpu) {
     }
 }
 
+std::string Runtime::calls_since(std::vector<std::uint64_t>& snapshot, std::uint64_t* total) {
+    const std::uint32_t n = thunk_count_.load();
+    if (snapshot.size() < n) snapshot.resize(n, 0);
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> d;
+    std::uint64_t sum = 0;
+    for (std::uint32_t i = kFirstThunk; i < n; ++i) {
+        const std::uint64_t now = thunks_[i] ? thunks_[i]->calls.load(std::memory_order_relaxed) : 0;
+        const std::uint64_t delta = now - snapshot[i];
+        snapshot[i] = now;
+        sum += delta;
+        if (delta) d.emplace_back(delta, i);
+    }
+    if (total) *total = sum;
+    std::partial_sort(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(5, d.size())), d.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::string top;
+    for (std::size_t i = 0; i < d.size() && i < 5; ++i) top += thunks_[d[i].second]->name + "=" + std::to_string(d[i].first) + " ";
+    return top;
+}
+
 void Runtime::print_stats() {
     std::vector<std::pair<std::uint64_t, std::string>> calls;
     std::string unimpl;

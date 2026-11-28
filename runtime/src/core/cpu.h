@@ -31,6 +31,7 @@ public:
     void on_host_return();            // SVC from the host-return thunk
     void on_thread_exit();            // SVC from the thread-exit thunk
     void raise_fault(const char* what, gaddr addr);
+    void request_sample();   // profiler (guest mode): halt at the next block so the run loop records the PC
     bool faulted() const { return fault_; }
 
     std::uint64_t tpidr_el0 = 0;

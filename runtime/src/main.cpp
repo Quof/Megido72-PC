@@ -24,14 +24,18 @@
 #include "app/game_bridge.h"
 #include "app/game_files.h"
 #include "app/game_patches.h"
+#include "app/native_lz.h"
 #include "app/save_slots.h"
 #include "core/cpu.h"
 #include "core/log.h"
+#include "core/profiler.h"
 #include "core/runtime.h"
 #include "hle/android_ndk.h"
 #include "hle/apk.h"
+#include "hle/egl_gles.h"
 #include "hle/java_android.h"
 #include "hle/jni.h"
+#include "hle/prefetch.h"
 #include "hle/vfs.h"
 #include "platform/platform.h"
 #include "platform/window.h"
@@ -489,11 +493,15 @@ int main(int argc, char** argv) {
     app::bridge::start(opt.save_dir);   // test-mode options and Cheats commands for the game patch
     app::bridge::write_options(boot.display);
     const auto t0 = std::chrono::steady_clock::now();
+    profiler::start([] { return gles::frames_swapped(); });   // debugging: M72_PROFILE=<file>
 
     Runtime runtime(opt);
+    profiler::set_symbolizer([&runtime](std::uint64_t pc) { return runtime.sym(pc); });
+    profiler::set_requester([](void* cpu) { static_cast<GuestCpu*>(cpu)->request_sample(); });
     if (!runtime.init() || !runtime.load_libraries()) return fail("The game's program files could not be loaded (see m72host.log).");
     jni::Jni::get().init(runtime.mem);
     app::patches::install(runtime);
+    app::native_lz::install(runtime);
     app::framerate::install(runtime);
 
     // File system, assets, Java side.
@@ -510,6 +518,16 @@ int main(int argc, char** argv) {
     v.mount("/data/data/" + pkg, "");
     v.mount("/data/app/" + pkg, to_utf8(from_utf8(opt.base_apk).parent_path()));
     v.load_mtime_table(opt.game_files + "/hashcache");
+    // Answers to the game's slow database queries, kept across screens and runs (m72_patches.py,
+    // section 10). One folder per copy of the game's database, so a different APK starts afresh.
+    if (const apk::Entry* db = apk::assets().find("GKDB_offline.android.mvgl")) {
+        char id[64];
+        std::snprintf(id, sizeof id, "sql_%llx_%llx_%llx", (unsigned long long)db->size,
+                      (unsigned long long)db->comp_size, (unsigned long long)db->data_offset);
+        v.mount_direct("/m72cache", home + "/cache/" + id);
+    }
+    // Reads ahead what earlier runs read of the game files (in the background) and notes this run's.
+    prefetch::start(home + "/cache/prefetch.txt");
     java::AppInfo ai;
     ai.base_apk_host = opt.base_apk;
     ai.apk_guest_path = "/data/app/" + pkg + "/" + to_utf8(from_utf8(opt.base_apk).filename());
@@ -549,6 +567,7 @@ int main(int argc, char** argv) {
     if (interactive) lu::close();
     if (code == 0 && opt.stage == "boot") code = app::run(runtime, boot);
     else runtime.print_stats();
+    prefetch::save();
     log_close();
     std::fflush(nullptr);
     // Game threads are still running inside the JIT; leave without running their destructors.

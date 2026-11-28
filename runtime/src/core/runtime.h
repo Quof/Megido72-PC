@@ -71,6 +71,8 @@ public:
     std::string sym(gaddr a) const;
     void dump_backtrace(GuestCpu& cpu);
     void print_stats();
+    // Host calls since the last call with this snapshot: the 5 busiest ("name=count ...") and the total.
+    std::string calls_since(std::vector<std::uint64_t>& snapshot, std::uint64_t* total);
     bool fatal() const { return fatal_.load(std::memory_order_relaxed); }
     void set_fatal() { fatal_ = true; }
 

@@ -1,5 +1,6 @@
 // VFS core + POSIX file functions (open/read/write/stat/dirs/pipe...).
 #include "hle/vfs.h"
+#include "hle/prefetch.h"
 
 #include <algorithm>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include "core/cpu.h"
 #include "core/hle.h"
 #include "core/log.h"
+#include "core/perf.h"
 #include "core/runtime.h"
 #include "platform/platform.h"
 
@@ -34,7 +36,11 @@ FdTable& fds() {
 }
 
 // ------------------------------------------------------------------------------ file objects
-std::int64_t HostFile::read(void* buf, std::size_t n) { return static_cast<std::int64_t>(std::fread(buf, 1, n, f)); }
+std::int64_t HostFile::read(void* buf, std::size_t n) {
+    const auto got = static_cast<std::int64_t>(std::fread(buf, 1, n, f));
+    perf::counters().bytes += got;
+    return got;
+}
 std::int64_t HostFile::write(const void* buf, std::size_t n) { return static_cast<std::int64_t>(std::fwrite(buf, 1, n, f)); }
 std::int64_t HostFile::seek(std::int64_t off, int whence) {
 #ifdef _WIN32
@@ -50,6 +56,41 @@ bool HostFile::truncate(std::uint64_t n) {
     std::error_code ec;
     fs::resize_file(P(host_path), n, ec);
     return !ec;
+}
+
+std::int64_t SharedReadFile::read(void* buf, std::size_t n) {
+    constexpr std::size_t kAhead = 64 << 10;
+    if (n == 0 || pos >= h->size) return 0;
+    if (n >= kAhead / 2) {   // big reads go straight to the file
+        const std::int64_t got = platform::read_at(h->f, buf, n, pos);
+        if (got > 0) {
+            prefetch::note_read(host_path, pos, got);
+            pos += got, perf::counters().bytes += got;
+        }
+        return got;
+    }
+    const auto have = static_cast<std::int64_t>(ahead_.size());
+    if (pos < ahead_at_ || pos + static_cast<std::int64_t>(n) > ahead_at_ + have) {
+        ahead_.resize(kAhead);
+        const std::int64_t got = platform::read_at(h->f, ahead_.data(), kAhead, pos);
+        ahead_.resize(got > 0 ? static_cast<std::size_t>(got) : 0);
+        ahead_at_ = pos;
+        if (got > 0) {
+            prefetch::note_read(host_path, pos, got);
+            perf::counters().bytes += got;
+        }
+    }
+    const std::int64_t k = std::min<std::int64_t>(static_cast<std::int64_t>(n), ahead_at_ + static_cast<std::int64_t>(ahead_.size()) - pos);
+    if (k <= 0) return 0;
+    std::memcpy(buf, ahead_.data() + (pos - ahead_at_), static_cast<std::size_t>(k));
+    pos += k;
+    return k;
+}
+std::int64_t SharedReadFile::seek(std::int64_t off, int whence) {
+    const std::int64_t base = whence == 0 ? 0 : whence == 1 ? pos : h->size;
+    if (base + off < 0) return -1;
+    pos = base + off;
+    return pos;
 }
 
 std::int64_t MemFile::read(void* buf, std::size_t n) {
@@ -121,6 +162,12 @@ void Vfs::mount(const std::string& prefix, const std::string& host) {
     std::sort(mounts_.begin(), mounts_.end(), [](auto& a, auto& b) { return a.prefix.size() > b.prefix.size(); });
 }
 
+void Vfs::mount_direct(const std::string& prefix, const std::string& host) {
+    mount(prefix, host);
+    for (auto& m : mounts_)
+        if (m.prefix == prefix) m.direct = true;
+}
+
 static std::string sanitize(std::string s) {
     for (auto& ch : s)
         if (ch == ':') ch = '_';
@@ -130,10 +177,31 @@ static std::string sanitize(std::string s) {
 std::string Vfs::resolve(const std::string& guest_in, bool for_write) {
     std::string g = guest_in;
     for (std::size_t i; (i = g.find("//")) != std::string::npos;) g.erase(i, 1);
+    std::uint64_t gen = 0;
+    if (!for_write) {   // read lookups are remembered until the save area changes
+        std::lock_guard lk(cache_mu_);
+        auto it = lookups_.find(g);
+        if (it != lookups_.end() && it->second.first == gen_) return it->second.second;
+        gen = gen_;
+    }
+    auto remember = [&](const std::string& host) {
+        if (for_write) return host;
+        std::lock_guard lk(cache_mu_);
+        if (gen == gen_) lookups_[g] = {gen, host};   // not if the save area changed meanwhile
+        return host;
+    };
     for (auto& m : mounts_) {
         if (g == m.prefix || (g.rfind(m.prefix + "/", 0) == 0)) {
             std::string rel = g.substr(m.prefix.size());
             while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+            if (m.direct) {   // the runtime's own cache folder: not remembered (it changes)
+                const std::string host = m.host + (rel.empty() ? "" : "/" + rel);
+                if (for_write) {
+                    std::error_code ec;
+                    fs::create_directories(P(host).parent_path(), ec);
+                }
+                return host;
+            }
             std::string area = m.prefix;
             for (auto& ch : area)
                 if (ch == '/') ch = '_';
@@ -144,14 +212,16 @@ std::string Vfs::resolve(const std::string& guest_in, bool for_write) {
                 std::error_code ec;
                 fs::create_directories(P(sb).parent_path(), ec);
                 if (!ro.empty() && !fs::exists(P(sb))) {
-                    auto st = platform::stat_utf8(ro);
+                    auto st = stat_host(ro);
                     if (st.exists && !st.is_dir) fs::copy_file(P(ro), P(sb), ec);
                 }
+                changed();
                 return sb;
             }
-            if (fs::exists(P(sb))) return sb;
-            if (!ro.empty() && fs::exists(P(ro))) return ro;
-            return sb;
+            if (ro.empty()) return remember(sb);   // writable-only area: always the save copy
+            if (platform::stat_utf8(sb).exists) return remember(sb);
+            if (stat_host(ro).exists) return remember(ro);
+            return remember(sb);
         }
     }
     const std::string sb = save_root_ + "/_unmapped" + sanitize(g);
@@ -162,7 +232,55 @@ std::string Vfs::resolve(const std::string& guest_in, bool for_write) {
     return sb;
 }
 
-bool Vfs::in_save_area(const std::string& host_path) const { return host_path.rfind(save_root_, 0) == 0; }
+bool Vfs::original(const std::string& host_path) const {
+    // (the save folder may lie inside a read-only mount, e.g. an APK next to the program)
+    if (in_save_area(host_path)) return false;
+    for (auto& m : mounts_)
+        if (!m.direct && !m.host.empty() && host_path.rfind(m.host + "/", 0) == 0) return true;
+    return false;
+}
+
+std::shared_ptr<SharedHandle> Vfs::keep_open(const std::string& host, bool read_only) {
+    if (!read_only && !original(host)) return nullptr;
+    {
+        std::lock_guard lk(cache_mu_);
+        if (auto it = handles_.find(host); it != handles_.end()) return it->second;
+    }
+    const auto st = read_only ? platform::stat_utf8(host) : stat_host(host);
+    std::FILE* f = st.exists && !st.is_dir ? platform::fopen_utf8(host, "rb") : nullptr;
+    if (!f) return nullptr;
+    auto h = std::make_shared<SharedHandle>();
+    h->f = f;
+    h->size = static_cast<std::int64_t>(st.size);
+    std::lock_guard lk(cache_mu_);
+    return handles_.emplace(host, std::move(h)).first->second;   // or the one another thread opened
+}
+
+platform::StatInfo Vfs::stat_host(const std::string& host_path) {
+    if (!original(host_path)) return platform::stat_utf8(host_path);
+    {
+        std::lock_guard lk(cache_mu_);
+        auto it = original_stats_.find(host_path);
+        if (it != original_stats_.end()) return it->second;
+    }
+    const auto st = platform::stat_utf8(host_path);
+    std::lock_guard lk(cache_mu_);
+    original_stats_.emplace(host_path, st);
+    return st;
+}
+
+void Vfs::changed() {
+    std::lock_guard lk(cache_mu_);
+    ++gen_;
+    lookups_.clear();
+}
+
+bool Vfs::in_save_area(const std::string& host_path) const {
+    if (host_path.rfind(save_root_, 0) == 0) return true;
+    for (auto& m : mounts_)   // the runtime's own cache folders are writable too
+        if (m.direct && host_path.rfind(m.host + "/", 0) == 0) return true;
+    return false;
+}
 
 bool Vfs::hidden(const std::string& original_path) const {
     if (hidden_prefix_.empty() || original_path.empty()) return false;
@@ -175,6 +293,7 @@ std::pair<std::string, std::string> Vfs::locations(const std::string& guest) {
         if (guest == m.prefix || guest.rfind(m.prefix + "/", 0) == 0) {
             std::string rel = guest.substr(m.prefix.size());
             while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+            if (m.direct) return {m.host + (rel.empty() ? "" : "/" + rel), ""};
             std::string area = m.prefix;
             for (auto& ch : area)
                 if (ch == '/') ch = '_';
@@ -204,9 +323,24 @@ std::int64_t Vfs::android_mtime(const std::string& host_path, std::uint64_t size
     return (it != mtimes_.end() && it->second.first == size) ? it->second.second : host_mtime;
 }
 
-std::shared_ptr<HostFile> Vfs::open(const std::string& guest_path, const std::string& mode, int* err) {
+std::shared_ptr<FileObj> Vfs::open(const std::string& guest_path, const std::string& mode, int* err) {
+    perf::Scope timing(perf::kFileOpen);
     const bool write = mode.find_first_of("wa+") != std::string::npos;
     const std::string host = resolve(guest_path, write);
+    if (!write && original(host)) {
+        auto h = keep_open(host);
+        if (!h) {
+            if (err) *err = 2;
+            LOG_T("open %s (%s) -> ENOENT", guest_path.c_str(), mode.c_str());
+            return nullptr;
+        }
+        auto sf = std::make_shared<SharedReadFile>();
+        sf->h = std::move(h);
+        sf->host_path = host;
+        sf->guest_path = guest_path;
+        LOG_T("open %s (%s) -> %s (kept open)", guest_path.c_str(), mode.c_str(), host.c_str());
+        return sf;
+    }
     std::string m;
     for (char ch : mode)
         if (ch != 't' && ch != 'b' && ch != 'e') m += ch;   // Android has no text mode; 'e' = O_CLOEXEC
@@ -223,6 +357,7 @@ std::shared_ptr<HostFile> Vfs::open(const std::string& guest_path, const std::st
     hf->f = f;
     hf->host_path = host;
     hf->guest_path = guest_path;
+    if (write) changed();   // the file may be new
     if (!quiet) LOG_T("open %s (%s) -> %s", guest_path.c_str(), mode.c_str(), host.c_str());
     return hf;
 }
@@ -247,7 +382,7 @@ std::string mode_from_flags(std::uint64_t flags, bool exists) {
 
 // struct stat for arm64 bionic (128 bytes).
 void fill_stat(CallCtx& c, gaddr st, const std::string& host) {
-    auto si = platform::stat_utf8(host);
+    auto si = vfs::instance().stat_host(host);
     std::uint8_t b[128] = {};
     auto put = [&](int off, auto v) { std::memcpy(b + off, &v, sizeof v); };
     const std::uint32_t mode = si.is_dir ? 040755u : 0100644u;
@@ -271,7 +406,7 @@ void fill_stat(CallCtx& c, gaddr st, const std::string& host) {
 HLE_FN(open) {
     const std::string path(c.str(0));
     const std::uint64_t flags = c.x(1);
-    const bool exists = platform::stat_utf8(vfs::instance().resolve(path, false)).exists;
+    const bool exists = vfs::instance().stat_host(vfs::instance().resolve(path, false)).exists;
     if (!exists && !(flags & O_CREAT)) return c.ret_err(kENOENT);
     int err = 0;
     auto f = vfs::instance().open(path, mode_from_flags(flags, exists), &err);
@@ -353,7 +488,7 @@ HLE_FN(truncate) {
 }
 static void do_stat(CallCtx& c) {
     const std::string host = vfs::instance().resolve(std::string(c.str(0)), false);
-    if (!platform::stat_utf8(host).exists) return c.ret_err(kENOENT);
+    if (!vfs::instance().stat_host(host).exists) return c.ret_err(kENOENT);
     fill_stat(c, c.x(1), host);
     c.ret(0);
 }
@@ -383,13 +518,14 @@ HLE_FN(statfs) {
 HLE_FN(access) {
     const std::string path(c.str(0));
     if (path.rfind("/system/", 0) == 0 || path.rfind("/sbin/", 0) == 0) return c.ret_err(kENOENT);
-    c.ret(platform::stat_utf8(vfs::instance().resolve(path, false)).exists ? 0 : (set_guest_errno(kENOENT), ~0ull));
+    c.ret(vfs::instance().stat_host(vfs::instance().resolve(path, false)).exists ? 0 : (set_guest_errno(kENOENT), ~0ull));
 }
 HLE_FN(mkdir) {
     const std::string host = vfs::instance().resolve(std::string(c.str(0)), true);
     if (platform::stat_utf8(host).exists) return c.ret_err(kEEXIST);
     std::error_code ec;
     fs::create_directories(P(host), ec);
+    vfs::instance().changed();
     c.ret(0);
 }
 static void do_remove(CallCtx& c) {
@@ -398,6 +534,7 @@ static void do_remove(CallCtx& c) {
     if (vfs::instance().in_save_area(host)) {
         std::error_code ec;
         fs::remove(P(host), ec);
+        vfs::instance().changed();
     } else {
         LOG_I("remove(%s): original file left untouched (read-only)", guest.c_str());
     }
@@ -414,6 +551,7 @@ HLE_FN(rename) {
         fs::copy_file(P(a), P(b), fs::copy_options::overwrite_existing, ec);
         fs::remove(P(a), ec);
     }
+    vfs::instance().changed();
     c.ret(0);
 }
 HLE_FN(chmod) { c.ret(0); }

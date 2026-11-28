@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "platform/platform.h"
+
 namespace m72::vfs {
 
 struct FileObj {
@@ -34,6 +36,27 @@ struct HostFile final : FileObj {
     std::int64_t seek(std::int64_t off, int whence) override;
     bool flush() override { return std::fflush(f) == 0; }
     bool truncate(std::uint64_t n) override;
+};
+
+// The user's original game files never change while the game runs, yet the engine opens the same
+// archives again for every resource it loads (hundreds of times per screen). Each original file is
+// opened once (Vfs::open keeps the handle); every guest open of it reads that handle at its own
+// position (positioned reads), through a small read-ahead buffer.
+struct SharedHandle {
+    std::FILE* f = nullptr;
+    std::int64_t size = 0;
+    ~SharedHandle() { if (f) std::fclose(f); }
+};
+
+struct SharedReadFile final : FileObj {
+    std::shared_ptr<SharedHandle> h;
+    std::int64_t pos = 0;
+    std::int64_t read(void* buf, std::size_t n) override;
+    std::int64_t seek(std::int64_t off, int whence) override;
+
+private:
+    std::vector<std::uint8_t> ahead_;   // file bytes [ahead_at_, ahead_at_ + size)
+    std::int64_t ahead_at_ = 0;
 };
 
 struct MemFile final : FileObj {
@@ -75,6 +98,8 @@ class Vfs {
 public:
     // guest prefix -> host directory with the original (read-only) files, or "" for writable-only areas.
     void mount(const std::string& guest_prefix, const std::string& host_dir);
+    // guest prefix -> a host directory of the runtime's own (a cache): read and written in place.
+    void mount_direct(const std::string& guest_prefix, const std::string& host_dir);
     void set_save_root(const std::string& dir) { save_root_ = dir; }
     // New-game profile: original files whose name starts with this prefix ("_xxx_" = the game's save
     // keys, incl. the offline-start account snapshot) are treated as absent; game data stays visible.
@@ -90,13 +115,26 @@ public:
     std::int64_t android_mtime(const std::string& host_path, std::uint64_t size, std::int64_t host_mtime);
 
     // Open a guest path (fopen-style mode). Returns null and sets *err (errno) on failure.
-    std::shared_ptr<HostFile> open(const std::string& guest_path, const std::string& mode, int* err);
+    std::shared_ptr<FileObj> open(const std::string& guest_path, const std::string& mode, int* err);
+    // The kept-open handle of an original (read-only) file, opened now if need be; null if the path is
+    // not one (or does not exist). `read_only` vouches for files outside the mounts (the APKs).
+    std::shared_ptr<SharedHandle> keep_open(const std::string& host_path, bool read_only = false);
+    // stat() of a host path; answers for the original (read-only) files are remembered.
+    platform::StatInfo stat_host(const std::string& host_path);
+    // Something in the save area was created, removed or renamed: path lookups are made afresh.
+    void changed();
 
 private:
-    struct Mount { std::string prefix, host; };
+    struct Mount { std::string prefix, host; bool direct = false; };
+    bool original(const std::string& host_path) const;   // a file of a read-only mount
     std::vector<Mount> mounts_;
     std::string save_root_;
     std::string hidden_prefix_;
+    std::mutex cache_mu_;
+    std::uint64_t gen_ = 0;   // bumped by changed()
+    std::unordered_map<std::string, std::pair<std::uint64_t, std::string>> lookups_;   // guest -> (gen, host)
+    std::unordered_map<std::string, platform::StatInfo> original_stats_;
+    std::unordered_map<std::string, std::shared_ptr<SharedHandle>> handles_;
 
 public:
     bool hidden(const std::string& original_path) const;

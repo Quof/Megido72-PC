@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(m72host VERSION 0.4.0 LANGUAGES C CXX)
+project(m72host VERSION 0.4.1 LANGUAGES C CXX)
 
 # m72host — native Windows/Linux runtime for Megido 72 (offline build 2.0.1).
 # Runs the game's original ARM64 libgk.so under dynarmic (ARM64 -> x86-64 JIT) and implements every
@@ -53,6 +53,8 @@ endif()
 add_executable(m72host
     src/main.cpp
     src/core/log.cpp
+    src/core/perf.cpp
+    src/core/profiler.cpp
     src/core/guest_memory.cpp
     src/core/elf_loader.cpp
     src/core/cpu.cpp
@@ -64,6 +66,7 @@ add_executable(m72host
     src/hle/jni.cpp
     src/hle/syscall.cpp
     src/hle/vfs.cpp
+    src/hle/prefetch.cpp
     src/hle/libc_stdio.cpp
     src/hle/libc_extra.cpp
     src/hle/apk.cpp
@@ -73,6 +76,7 @@ add_executable(m72host
     src/hle/java_android.cpp
     src/app/android_app.cpp
     src/app/game_patches.cpp
+    src/app/native_lz.cpp
     src/app/frame_rate.cpp
     src/ui/edit_box.cpp
     src/ui/toast.cpp
@@ -161,6 +165,7 @@ if (WIN32)
     # A windowed program: no console window when started from Explorer (output goes to the terminal
     # it was started from, see platform::attach_parent_console, and always to m72host.log).
     set_target_properties(m72host PROPERTIES WIN32_EXECUTABLE ON)
+    target_link_libraries(m72host PRIVATE winmm)   # timeBeginPeriod (the debugging profiler)
     if (MINGW)
         target_link_options(m72host PRIVATE -static)   # self-contained .exe (no MinGW runtime DLLs)
     endif()

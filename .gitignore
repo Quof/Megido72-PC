@@ -28,9 +28,10 @@
 /explorer/*.summary
 /explorer/*.png
 
-# ---- runtime: build output, saves, local settings, logs, screenshots
+# ---- runtime: build output, saves, caches (extracted APKs, database answers), local settings, logs, screenshots
 /runtime/build-*/
 /runtime/save/
+/runtime/cache/
 /runtime/shots/
 /runtime/settings.ini
 /runtime/*.log

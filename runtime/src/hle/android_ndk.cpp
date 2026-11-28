@@ -242,9 +242,11 @@ HLE_FN(AAsset_close) {
 HLE_FN(AAsset_openFileDescriptor) {
     const auto* e = asset_entry(c.x(0));
     if (!e || !e->stored()) return c.ret(static_cast<std::uint64_t>(-1));
-    auto hf = std::make_shared<vfs::HostFile>();
-    hf->f = platform::fopen_utf8(e->apk_path, "rb");
-    if (!hf->f) return c.ret(static_cast<std::uint64_t>(-1));
+    // the APKs never change: every asset fd reads the one kept-open handle of its APK
+    auto h = vfs::instance().keep_open(e->apk_path, true);
+    if (!h) return c.ret(static_cast<std::uint64_t>(-1));
+    auto hf = std::make_shared<vfs::SharedReadFile>();
+    hf->h = std::move(h);
     hf->host_path = e->apk_path;
     c.mem.w64(c.x(1), e->data_offset);
     c.mem.w64(c.x(2), e->size);

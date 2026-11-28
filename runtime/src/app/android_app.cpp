@@ -10,6 +10,7 @@
 
 #include "core/cpu.h"
 #include "core/log.h"
+#include "core/profiler.h"
 #include "hle/android_ndk.h"
 #include "hle/egl_gles.h"
 #include "hle/jni.h"
@@ -227,6 +228,7 @@ int run(Runtime& r, const BootOptions& opt) {
         }
         if (!opt.window && opt.stop_after_seconds <= 0 && !opt.stop_after_frames && secs >= 120) break;   // headless default
     }
+    profiler::stop();
     r.print_stats();
     return r.fatal() ? 1 : 0;
 }

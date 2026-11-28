@@ -1,12 +1,12 @@
 #include "core/cpu.h"
 
-#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
 
 #include "core/log.h"
+#include "core/profiler.h"
 #include "core/runtime.h"
 
 namespace m72 {
@@ -36,6 +36,8 @@ GuestCpu::~GuestCpu() {
     rt_.release_processor_id(processor_id_);
 }
 
+void GuestCpu::request_sample() { jit_->HaltExecution(Dynarmic::HaltReason::UserDefined3); }
+
 std::uint64_t GuestCpu::call(gaddr fn, std::initializer_list<std::uint64_t> args, gaddr sp,
                              std::initializer_list<double> fargs) {
     auto& j = *jit_;
@@ -52,9 +54,14 @@ std::uint64_t GuestCpu::call(gaddr fn, std::initializer_list<std::uint64_t> args
     j.SetPC(fn);
     j.SetPstate(0);
     returned_ = exited_ = false;
+    static const bool sampling = profiler::guest_mode();
+    void* const outer = sampling ? profiler::active_cpu() : nullptr;
+    if (sampling) profiler::set_active_cpu(this);
     while (!returned_ && !exited_ && !fault_ && !rt_.fatal()) {
-        j.Run();
+        const auto why = j.Run();
+        if (sampling && Dynarmic::Has(why, Dynarmic::HaltReason::UserDefined3)) profiler::record_guest(j.GetPC(), j.GetRegister(30));
     }
+    if (sampling) profiler::set_active_cpu(outer);
     return j.GetRegister(0);
 }
 

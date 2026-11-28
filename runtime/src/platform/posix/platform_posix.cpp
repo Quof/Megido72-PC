@@ -2,7 +2,9 @@
 
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cctype>
@@ -67,6 +69,31 @@ void sleep_ns(std::int64_t ns) {
 std::vector<std::string> utf8_args(int argc, char** argv) { return std::vector<std::string>(argv, argv + argc); }
 
 std::FILE* fopen_utf8(const std::string& path, const char* mode) { return std::fopen(path.c_str(), mode); }
+
+void set_background_priority() {
+    setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 19);
+#ifdef SYS_ioprio_set
+    syscall(SYS_ioprio_set, 1 /*IOPRIO_WHO_PROCESS*/, 0, 3 << 13 /*IOPRIO_CLASS_IDLE*/);
+#endif
+}
+
+std::int64_t read_at(std::FILE* f, void* buf, std::size_t n, std::int64_t offset) {
+    std::int64_t total = 0;
+    auto* p = static_cast<unsigned char*>(buf);
+    while (n > 0) {
+        const ssize_t got = pread(fileno(f), p, n, static_cast<off_t>(offset));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return total ? total : -1;
+        }
+        if (got == 0) break;
+        total += got;
+        p += got;
+        offset += got;
+        n -= static_cast<std::size_t>(got);
+    }
+    return total;
+}
 
 StatInfo stat_utf8(const std::string& path) {
     StatInfo si;

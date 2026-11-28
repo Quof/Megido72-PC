@@ -1,7 +1,10 @@
 #include "app/game_patches.h"
 
+#include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -10,6 +13,7 @@
 #include "core/hle.h"
 #include "core/log.h"
 #include "core/runtime.h"
+#include "platform/platform.h"
 
 namespace m72::app::patches {
 
@@ -65,9 +69,53 @@ gaddr command(Runtime& r) {
 HLE_NAMED(m72_py_initialize_ex, "m72::Py_InitializeEx") {
     guest_call(g_real_init, {c.x(0)});
     const int n = ++g_interpreters;
+    const auto t0 = std::chrono::steady_clock::now();
     const auto rv = static_cast<std::int32_t>(guest_call(g_run_simple_string, {command(c.rt)}));
+    LOG_I("game patches: interpreter %d patched in %lld ms", n,
+          static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
     if (rv != 0) LOG_E("game patches: the patch script raised an exception (see [guest stderr] lines above)");
     else if (n == 1) LOG_I("game patches: applied (they are re-applied for every scene's interpreter)");
+    c.ret(0);
+}
+// MVGL::Utilities::SleepThread(ms, us) is usleep(ms * 1000 + us). Loading a screen waits for hundreds
+// of resources one after another, each with "built yet? no: sleep 1 ms" loops, so every wait costs at
+// least 1 ms even when the work took microseconds. In the functions below, which wait with such a loop
+// and nothing else (until a flag changes, however long it takes), the 1 ms naps are ~50 us checks
+// instead. Everywhere else the naps keep their length: some waits count them as a timeout
+// (SoundPlayer::UnloadStrm gives the audio callback 999 naps to finish decoding, then frees the
+// decoder anyway), and shorter naps would cut those timeouts short.
+constexpr const char* kQuickWaits[] = {
+    "_ZN4MVGL9Utilities8Resource13IsFinishBuildEb+",          // Resource::IsFinishBuild
+    "_ZN4MVGL9Utilities8Resource10IsEndBuildEb+",             // Resource::IsEndBuild
+    "_ZN4MVGE12SceneManagerD2Ev+",                            // SceneManager::~SceneManager
+    "_ZN4MVGL9Utilities15ResourceManager14UnloadDatabaseEPKc+",   // ResourceManager::UnloadDatabase
+    "_ZN4MVGL9Utilities15ResourceManager11UnloadAllDBEv+",    // ResourceManager::UnloadAllDB
+    "_ZN4MVGL9Utilities15ResourceManager8ShutdownEv+",        // ResourceManager::Shutdown
+};
+
+bool quick_wait_site(Runtime& r, gaddr ret) {
+    static std::mutex mu;
+    static std::unordered_map<gaddr, bool> known;   // return address -> one of kQuickWaits
+    std::lock_guard lk(mu);
+    auto it = known.find(ret);
+    if (it != known.end()) return it->second;
+    const std::string where = r.sym(ret);
+    bool quick = false;
+    for (const char* f : kQuickWaits)
+        if (where.find(std::string("libgk.so!") + f) == 0) quick = true;
+    known.emplace(ret, quick);
+    LOG_I("SleepThread(1 ms) from %s: %s", where.c_str(), quick ? "~50 us checks" : "1 ms naps");
+    return quick;
+}
+
+HLE_NAMED(m72_sleep_thread, "m72::SleepThread") {
+    const auto ms = static_cast<std::int32_t>(c.x(0)), us = static_cast<std::int32_t>(c.x(1));
+    if (ms == 1 && us == 0 && quick_wait_site(c.rt, c.cpu.jit().GetRegister(30))) {
+        platform::sleep_ns(50'000);
+    } else {
+        const std::int64_t total_us = static_cast<std::int64_t>(ms) * 1000 + us;
+        if (total_us > 0) platform::sleep_ns(total_us * 1000);
+    }
     c.ret(0);
 }
 }  // namespace
@@ -90,6 +138,8 @@ bool install(Runtime& r) {
         return false;
     }
     LOG_I("game patches: %zu script(s) hooked to interpreter start", g_scripts.size());
+    if (gk->redirect_plt(r.mem, "_ZN4MVGL9Utilities11SleepThreadEii", r.thunk("m72::SleepThread")) == 0)
+        LOG_W("game patches: MVGL::Utilities::SleepThread not found; load waits keep their 1 ms naps");
     return true;
 }
 

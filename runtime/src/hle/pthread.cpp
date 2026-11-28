@@ -14,6 +14,8 @@
 #include "core/cpu.h"
 #include "core/hle.h"
 #include "core/log.h"
+#include "core/perf.h"
+#include "core/profiler.h"
 #include "core/runtime.h"
 #include "platform/platform.h"
 
@@ -296,9 +298,11 @@ HLE_FN(pthread_create) {
           (unsigned long long)handle);
     ht->th = std::thread([ht, start, arg, stack, name] {
         platform::set_thread_name(name.c_str());
+        profiler::register_current_thread(name.c_str());
         attach_guest_thread(name.c_str(), stack);
         std::uint64_t r = guest_call(start, {arg});
         if (this_thread().exit_value) r = this_thread().exit_value;
+        profiler::unregister_current_thread();
         detach_guest_thread();
         std::lock_guard lk(ht->m);
         ht->retval = r;
@@ -340,5 +344,15 @@ HLE_FN(nanosleep) {
     platform::sleep_ns(sec * 1000000000 + ns);   // precise: the game paces its frames with this
     c.ret(0);
 }
-HLE_FN(usleep) { platform::sleep_ns(static_cast<std::int64_t>(c.x(0) & 0xFFFFFFFF) * 1000); c.ret(0); }
+HLE_FN(usleep) {
+    // the game's script thread waiting (counted for the "hitch" log lines)
+    static thread_local const bool counted = this_thread().name.find("PythonThread") != std::string::npos;
+    const std::int64_t t0 = counted ? perf::now_ns() : 0;
+    platform::sleep_ns(static_cast<std::int64_t>(c.x(0) & 0xFFFFFFFF) * 1000);
+    if (counted) {
+        perf::counters().ns[perf::kSleep] += perf::now_ns() - t0;
+        ++perf::counters().count[perf::kSleep];
+    }
+    c.ret(0);
+}
 HLE_FN(sleep) { std::this_thread::sleep_for(std::chrono::seconds(c.x(0) & 0xFFFFFFFF)); c.ret(0); }

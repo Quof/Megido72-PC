@@ -1,6 +1,7 @@
 #include "platform/platform.h"
 
 #include <windows.h>
+#include <io.h>
 #include <shellapi.h>
 #include <sys/stat.h>
 
@@ -113,6 +114,32 @@ static std::wstring widen(const std::string& s) {
 
 std::FILE* fopen_utf8(const std::string& path, const char* mode) {
     return _wfopen(widen(path).c_str(), widen(mode).c_str());
+}
+
+void set_background_priority() { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); }
+
+std::int64_t read_at(std::FILE* f, void* buf, std::size_t n, std::int64_t offset) {
+    const auto h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(f)));
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    std::int64_t total = 0;
+    auto* p = static_cast<unsigned char*>(buf);
+    while (n > 0) {
+        OVERLAPPED ov{};
+        ov.Offset = static_cast<DWORD>(offset);
+        ov.OffsetHigh = static_cast<DWORD>(static_cast<std::uint64_t>(offset) >> 32);
+        const DWORD want = static_cast<DWORD>(n > 0x40000000u ? 0x40000000u : n);
+        DWORD got = 0;
+        if (!ReadFile(h, p, want, &got, &ov)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) break;
+            return total ? total : -1;
+        }
+        if (got == 0) break;
+        total += got;
+        p += got;
+        offset += got;
+        n -= got;
+    }
+    return total;
 }
 
 StatInfo stat_utf8(const std::string& path) {

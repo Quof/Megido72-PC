@@ -15,6 +15,7 @@
 #include "core/cpu.h"
 #include "core/hle.h"
 #include "core/log.h"
+#include "core/perf.h"
 #include "core/runtime.h"
 #include "hle/android_ndk.h"
 #include "platform/window.h"
@@ -886,8 +887,39 @@ HLE_FN(eglQuerySurface) {
     c.mem.w32(c.x(3), attr == 0x3057 ? static_cast<std::uint32_t>(g_w) : attr == 0x3056 ? static_cast<std::uint32_t>(g_h) : 0);
     c.ret(1);
 }
+// A frame that took much longer than usual: logged with the host work done meanwhile.
+void report_hitch(Runtime& rt, std::uint64_t frame) {
+    static std::vector<std::uint64_t> calls;
+    std::uint64_t ncalls = 0;
+    const std::string top = rt.calls_since(calls, &ncalls);
+    static std::int64_t last = 0;
+    static std::int64_t base_ns[perf::kKinds] = {}, base_n[perf::kKinds] = {}, base_bytes = 0;
+    auto& pc = perf::counters();
+    const std::int64_t now = perf::now_ns();
+    const std::int64_t gap = last ? now - last : 0;
+    last = now;
+    std::int64_t ns[perf::kKinds], n[perf::kKinds];
+    for (int k = 0; k < perf::kKinds; ++k) {
+        ns[k] = pc.ns[k].load() - base_ns[k];
+        n[k] = pc.count[k].load() - base_n[k];
+        base_ns[k] += ns[k];
+        base_n[k] += n[k];
+    }
+    const std::int64_t bytes = pc.bytes.load() - base_bytes;
+    base_bytes += bytes;
+    if (gap < 120'000'000) return;
+    auto ms = [](std::int64_t v) { return static_cast<int>(v / 1'000'000); };
+    LOG_I("hitch: %d ms before frame %llu - textures %d ms (%lld), shaders %d ms (%lld), file reads %d ms (%.1f MB), "
+          "opens %d ms (%lld), script thread asleep %d ms (%lld); %llu host calls: %s", ms(gap), static_cast<unsigned long long>(frame), ms(ns[perf::kTexture]),
+          static_cast<long long>(n[perf::kTexture]), ms(ns[perf::kShader]), static_cast<long long>(n[perf::kShader]),
+          ms(ns[perf::kFileRead]), static_cast<double>(bytes) / 1e6, ms(ns[perf::kFileOpen]),
+          static_cast<long long>(n[perf::kFileOpen]), ms(ns[perf::kSleep]), static_cast<long long>(n[perf::kSleep]),
+          static_cast<unsigned long long>(ncalls), top.c_str());
+}
+
 HLE_FN(eglSwapBuffers) {
     const std::uint64_t f = ++g_frames;
+    report_hitch(c.rt, f);
     g_draws_last = g_draws.exchange(0);
     if (real()) {
         for (auto& [fb, info] : g_fbos)   // multisampled twins -> their textures / the screen texture
@@ -916,10 +948,18 @@ HLE_FN(eglTerminate) { c.ret(1); }
 // ================================================================================ GLES2
 // Simple forwarders: integer args straight through.
 #define FWD1(n) HLE_FN(gl##n) { if (real()) gl.n(static_cast<GLenum>(c.x(0))); }
-FWD1(Clear) FWD1(CompileShader) FWD1(CullFace) FWD1(DeleteProgram) FWD1(DeleteShader)
+FWD1(Clear) FWD1(CullFace) FWD1(DeleteProgram) FWD1(DeleteShader)
 FWD1(DepthFunc) FWD1(Disable) FWD1(DisableVertexAttribArray) FWD1(Enable) FWD1(EnableVertexAttribArray)
-FWD1(LinkProgram) FWD1(UseProgram) FWD1(StencilMask)
+FWD1(UseProgram) FWD1(StencilMask)
 #undef FWD1
+HLE_FN(glCompileShader) {
+    perf::Scope timing(perf::kShader);
+    if (real()) gl.CompileShader(static_cast<GLuint>(c.x(0)));
+}
+HLE_FN(glLinkProgram) {
+    perf::Scope timing(perf::kShader);
+    if (real()) gl.LinkProgram(static_cast<GLuint>(c.x(0)));
+}
 #define FWD2(n) HLE_FN(gl##n) { if (real()) gl.n(static_cast<GLenum>(c.x(0)), static_cast<GLenum>(c.x(1))); }
 FWD2(BlendEquationSeparate) FWD2(BlendFunc)
 #undef FWD2
@@ -1048,10 +1088,12 @@ HLE_FN(glTexImage2D) {
         t.fmt = static_cast<GLenum>(c.x(6));
         t.type = static_cast<GLenum>(c.x(7));
     }
+    perf::Scope timing(perf::kTexture);
     if (real()) gl.TexImage2D(static_cast<GLenum>(c.x(0)), c.i32(1), c.i32(2), c.i32(3), c.i32(4), c.i32(5),
                               static_cast<GLenum>(c.x(6)), static_cast<GLenum>(c.x(7)), hp(c, c.x(8)));
 }
 HLE_FN(glTexSubImage2D) {
+    perf::Scope timing(perf::kTexture);
     if (real()) gl.TexSubImage2D(static_cast<GLenum>(c.x(0)), c.i32(1), c.i32(2), c.i32(3), c.i32(4), c.i32(5),
                                  static_cast<GLenum>(c.x(6)), static_cast<GLenum>(c.x(7)), hp(c, c.x(8)));
 }
@@ -1059,6 +1101,7 @@ HLE_FN(glCompressedTexImage2D) {
     if (!real()) return;
     GLenum fmt = static_cast<GLenum>(c.x(2));
     if (fmt == kEtc1) fmt = kEtc2Rgb8;   // ETC1 data is valid ETC2 RGB8 (ES 3.0 core)
+    perf::Scope timing(perf::kTexture);
     gl.CompressedTexImage2D(static_cast<GLenum>(c.x(0)), c.i32(1), fmt, c.i32(3), c.i32(4), c.i32(5), c.i32(6), hp(c, c.x(7)));
 }
 HLE_FN(glReadPixels) {

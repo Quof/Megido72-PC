@@ -29,6 +29,8 @@ std::vector<std::string> utf8_args(int argc, char** argv);
 void sleep_ns(std::int64_t ns);
 // Monotonic clock in nanoseconds.
 std::int64_t now_ns();
+// Lowest priority for the calling thread, also for its disk access (background read-ahead).
+void set_background_priority();
 // Name the calling host thread (debuggers/profilers only).
 void set_thread_name(const char* name);
 
@@ -40,6 +42,9 @@ struct StatInfo {
     std::int64_t mtime = 0;      // seconds since the Unix epoch
 };
 StatInfo stat_utf8(const std::string& path);
+// Read up to n bytes at `offset` without using or moving the stream's own position (several readers
+// can share one open file). Returns the byte count (0 at the end), -1 on error.
+std::int64_t read_at(std::FILE* f, void* buf, std::size_t n, std::int64_t offset);
 // Move a file or folder to the Recycle Bin (Windows) / Trash (Linux desktops). False if not possible.
 bool move_to_trash(const std::string& path);
 

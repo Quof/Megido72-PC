@@ -1,8 +1,10 @@
 #include "hle/apk.h"
+#include "hle/prefetch.h"
 
 #include <cstring>
 
 #include "core/log.h"
+#include "core/perf.h"
 #include "miniz.h"
 #include "platform/platform.h"
 
@@ -81,6 +83,9 @@ bool Zip::open(const std::string& path) {
 }
 
 std::vector<std::uint8_t> read_entry(const Entry& e) {
+    perf::Scope timing(perf::kFileRead);
+    perf::counters().bytes += static_cast<std::int64_t>(e.comp_size);
+    prefetch::note_read(e.apk_path, static_cast<std::int64_t>(e.data_offset), static_cast<std::int64_t>(e.comp_size));
     std::vector<std::uint8_t> out;
     std::FILE* f = platform::fopen_utf8(e.apk_path, "rb");
     if (!f) return out;

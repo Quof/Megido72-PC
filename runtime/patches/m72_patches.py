@@ -28,6 +28,8 @@
 #    the player does not own + 7 summonable orbs they do not own, random once they own them all.
 # 7. No Overleveling Bosses (Hard Mode, off by default): units above a quest's recommended level fight
 #    at it, evolution capped to match (only the battle's copy of each unit).
+# 10. Quicker screen changes: slow queries on the game's master database are answered from a cache
+#     folder after the first time.
 import sys
 import __builtin__
 
@@ -309,6 +311,7 @@ def patch_mvge(mod):
 
     sync_hook._m72 = True
     mod.sync = sync_hook
+    install_sql_cache(mod)
     return True
 
 
@@ -759,6 +762,124 @@ def patch_battle_units(mod):
     mod.getLimitLevelCharacterData = getLimitLevelCharacterData
     cls._m72_patched = True
     return True
+
+
+# ---- 10. Quicker screen changes. Every screen asks the game's master database (read-only, in the APK)
+# the same questions again: a new screen is a new interpreter, which forgets the game's own caches, and
+# the slow questions add up (the item list alone takes ~0.1 s). The answer to a query that took longer
+# than SQL_SLOW is kept in a cache folder (/m72cache = <home>/cache/sql_<database id>/, src/main.cpp)
+# and read from there from then on, by any screen and in later runs; a different copy of the database
+# gets its own folder. Only SELECTs on the master database are cached, only plain data (marshal), and a
+# cache file that does not read back exactly is ignored: the query runs as before.
+SQL_DIR = '/m72cache/'
+SQL_MASTER = 'MEDIASERVER/GKDB_offline/gk_param_editor'
+SQL_SLOW = 0.002          # seconds
+SQL_FORMAT = 1
+_sql = {'index': None, 'off': False}
+
+
+def sql_index():
+    # The keys of the stored answers (index.txt, one per line), read once per interpreter.
+    if _sql['index'] is None:
+        keys = set()
+        try:
+            f = open(SQL_DIR + 'index.txt', 'rb')
+            try:
+                keys.update(f.read().split())
+            finally:
+                f.close()
+        except IOError:
+            pass
+        _sql['index'] = keys
+    return _sql['index']
+
+
+def sql_key(id, sql):
+    s = sql.encode('utf-8') if isinstance(sql, unicode) else sql
+    return '%s_%016x_%x' % (id, hash(s) & 0xffffffffffffffff, len(s))
+
+
+def sql_load(key, sql):
+    import marshal
+    f = open(SQL_DIR + key + '.bin', 'rb')
+    try:
+        fmt, stored, rows = marshal.loads(f.read())
+    finally:
+        f.close()
+    if fmt != SQL_FORMAT or stored != sql:
+        raise ValueError('different query')
+    return rows
+
+
+def sql_store(key, sql, rows):
+    import marshal
+    try:
+        data = marshal.dumps((SQL_FORMAT, sql, rows))
+        if marshal.loads(data)[2] != rows:
+            return                        # does not come back the same (not plain data)
+    except ValueError:
+        return
+    f = open(SQL_DIR + key + '.bin', 'wb')
+    try:
+        f.write(data)
+    finally:
+        f.close()
+    f = open(SQL_DIR + 'index.txt', 'ab')
+    try:
+        f.write(key + '\n')
+    finally:
+        f.close()
+    sql_index().add(key)
+
+
+class CachedDatabase(object):
+    # Stands in for the master database: runsql() answers from the cache when it can.
+    def __init__(self, db, id):
+        self._m72_db = db
+        self._m72_id = id
+
+    def __getattr__(self, name):
+        return getattr(self._m72_db, name)
+
+    def runsql(self, sql, *args, **kwargs):
+        if (args or kwargs or _sql['off'] or not isinstance(sql, basestring)
+                or sql.lstrip()[:6].upper() != 'SELECT'):
+            return self._m72_db.runsql(sql, *args, **kwargs)
+        key = sql_key(self._m72_id, sql)
+        if key in sql_index():
+            try:
+                return sql_load(key, sql)
+            except Exception as e:
+                log('sql cache: %s not used (%r)' % (key, e))
+                sql_index().discard(key)
+        import time
+        t0 = time.time()
+        rows = self._m72_db.runsql(sql)
+        if time.time() - t0 >= SQL_SLOW:
+            try:
+                sql_store(key, sql, rows)
+            except Exception as e:
+                log('sql cache: %r' % (e,))
+                _sql['off'] = True        # e.g. no cache folder: no more tries in this interpreter
+        return rows
+
+
+def install_sql_cache(mvge):
+    orig = getattr(mvge, 'getSQLDatabase', None)
+    if orig is None or getattr(orig, '_m72', False):
+        return
+    if getattr(sys.flags, 'hash_randomization', 0):
+        log('sql cache: off (hash randomization)')
+        return
+
+    def getSQLDatabase(*args, **kwargs):
+        db = orig(*args, **kwargs)
+        if len(args) == 2 and not kwargs and args[1] == SQL_MASTER and db is not None:
+            return CachedDatabase(db, args[0])
+        return db
+
+    getSQLDatabase._m72 = True
+    mvge.getSQLDatabase = getSQLDatabase
 
 
 TARGETS = {'ui_manager': patch_ui_manager, 'user_data': patch_user_data, 'mvge': patch_mvge,
