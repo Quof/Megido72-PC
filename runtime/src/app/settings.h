@@ -20,6 +20,7 @@ struct Settings {
     // Test modes (Settings menu: Gameplay / Cheats); the game patch reads them from the save area.
     bool no_random_gacha = true;            // one banner: a free 10-pull per completed chapter / event
     bool infinite_st = true;                // stamina (ST) is never used up
+    bool hard_mode = false;                 // No Overleveling Bosses: units capped at a quest's recommended level
     // The player's game files, when not found next to the program (picked on first start).
     std::string game_package;               // the XAPK (or one of its split APKs / their folder)
     std::string game_data;                  // the game data folder (Android/data/com.dena.a12021245/files)

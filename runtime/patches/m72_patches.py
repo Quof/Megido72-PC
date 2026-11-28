@@ -26,6 +26,8 @@
 # 6. No Random Gacha (test mode, on by default): the two summon banners become one with a free 10-pull
 #    per completed main chapter or event (counted from the save, minus pulls used): 3 summonable Megido
 #    the player does not own + 7 summonable orbs they do not own, random once they own them all.
+# 7. No Overleveling Bosses (Hard Mode, off by default): units above a quest's recommended level fight
+#    at it, evolution capped to match (only the battle's copy of each unit).
 import sys
 import __builtin__
 
@@ -664,8 +666,103 @@ def patch_network(mod):
     return True
 
 
+# ---- 7. No Overleveling Bosses (Hard Mode; Settings > Gameplay, off by default): in every quest with a
+# recommended level (the quest popup's enemy Lv), units above it fight at that level, and their
+# evolution is capped at the stage that level needs (e.g. Lv 50 -> the stage whose cap is 50). Orbs and
+# premium gifts stay. Like the game's own level-limit quests, only the battle's copy of each unit
+# changes; the saved units do not. Colosseum, replays, mock battles and the academy are not affected.
+HARD_BATTLE_TYPES = (0, 1, 3, 5, 6, 8)   # dungeon, succession, tower, quest, interstellar, raid
+_hard = [None]   # the recommended level while a quest battle's units are being set up
+
+
+def hard_mode_level():
+    from user_data import g_UserData
+    from database import getQuestInfo
+    qid = (getattr(g_UserData, 'quest_info', None) or {}).get('quest_id')
+    info = getQuestInfo(qid) if qid else None
+    level = int(info.get('recommended_level', -1)) if info else -1
+    return level if level > 0 else None
+
+
+def hard_cap(chara, level):
+    import copy
+    from database import getCharacterInfo, getCharacterExp
+    from character_data import getCharacterLevelCap, MAX_PRESENT_NUM
+    info = getCharacterInfo(chara['character_id'])
+    if info is None:
+        return chara
+    chara = copy.deepcopy(chara)
+    stage = 0   # the stage that level needs: the lowest whose level cap reaches it
+    while stage < 14 and getCharacterLevelCap(info['rare'] + stage) < level:
+        stage += 1
+    changed = False
+    if chara['evolve_level'] > stage:
+        chara['evolve_level'] = stage
+        chara['limit_evolve_chara'] = True   # shown like the game's own level limits
+        changed = True
+    cap_exp = getCharacterExp(min(level, getCharacterLevelCap(info['rare'] + chara['evolve_level'])), info['exp_type'])
+    if chara['exp'] > cap_exp:
+        chara['exp'] = cap_exp
+        chara['limit_level_chara'] = True
+        changed = True
+    if changed:   # evolution materials given belong to the stage the unit was at
+        for i in xrange(1, MAX_PRESENT_NUM + 1):
+            chara['present_%d' % i] = 0
+        log('hard mode: unit %d capped at Lv %d, evolution stage %d' % (chara['character_id'], level, chara['evolve_level']))
+    return chara
+
+
+def patch_battle_units(mod):
+    cls = getattr(mod, 'BattleUnitManager', None)
+    if cls is None or getattr(mod, 'getLimitLevelCharacterData', None) is None:
+        return False
+    if getattr(cls, '_m72_patched', False):
+        return True
+    orig_load_pre = cls.__dict__['load_pre']
+    orig_limit_info = mod.getQuestLimitLevelInfo
+    orig_limit_data = mod.getLimitLevelCharacterData
+
+    def load_pre(self, battle_type, *args, **kwargs):
+        _hard[0] = None
+        try:
+            if option('hard_mode', False) and battle_type in HARD_BATTLE_TYPES:
+                _hard[0] = hard_mode_level()
+                if _hard[0]:
+                    log('hard mode: units above Lv %d are capped for this battle' % _hard[0])
+        except Exception as e:
+            log('hard mode: %r' % (e,))
+        try:
+            return orig_load_pre(self, battle_type, *args, **kwargs)
+        finally:
+            _hard[0] = None
+
+    def getQuestLimitLevelInfo(*args, **kwargs):
+        native = orig_limit_info(*args, **kwargs)
+        if _hard[0]:   # truthy, so the unit setup applies it (on top of a quest's own limit)
+            return {'_m72_hard': _hard[0], '_native': native, 'evolve_level': -1, 'level': _hard[0]}
+        return native
+
+    def getLimitLevelCharacterData(character_data, limit_level_info, *args, **kwargs):
+        if isinstance(limit_level_info, dict) and limit_level_info.get('_m72_hard'):
+            native = limit_level_info.get('_native')
+            if native:
+                character_data = orig_limit_data(character_data, native, *args, **kwargs)
+            try:
+                return hard_cap(character_data, limit_level_info['_m72_hard'])
+            except Exception as e:
+                log('hard mode cap: %r' % (e,))
+                return character_data
+        return orig_limit_data(character_data, limit_level_info, *args, **kwargs)
+
+    cls.load_pre = load_pre
+    mod.getQuestLimitLevelInfo = getQuestLimitLevelInfo
+    mod.getLimitLevelCharacterData = getLimitLevelCharacterData
+    cls._m72_patched = True
+    return True
+
+
 TARGETS = {'ui_manager': patch_ui_manager, 'user_data': patch_user_data, 'mvge': patch_mvge,
-           'ui_field_gacha': patch_gacha_ui, 'network': patch_network}
+           'ui_field_gacha': patch_gacha_ui, 'network': patch_network, 'battle_unit_manager': patch_battle_units}
 _done = {}
 
 

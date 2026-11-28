@@ -1,7 +1,7 @@
 #pragma once
 // Talking to the game patch (patches/m72_patches.py, running in the game's own Python) through small
 // text files in the slot's save area (guest /data/user/0/com.dena.a12021245/files/):
-//   m72_options.txt  host -> game: test-mode settings (no_random_gacha, infinite_st)
+//   m72_options.txt  host -> game: test-mode settings (no_random_gacha, infinite_st, hard_mode)
 //   m72_command.txt  host -> game: one command ("seq=N", "cmd=..."), run on the game's next frames
 //   m72_result.txt   game -> host: "seq=N", "text=..." once the command ran
 //   m72_units.txt    game -> host: the player's Megido ("id<TAB>level<TAB>max<TAB>name" lines)

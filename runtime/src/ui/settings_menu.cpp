@@ -34,7 +34,7 @@ enum Tab { kGameplay, kGraphics, kSound, kControls, kSaves, kCheats, kTabCount }
 const float kCursorSpeeds[] = {550.0f, 900.0f, 1400.0f};
 
 enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave,
-                 NoRandomGacha, InfiniteSt, MaxAll, UnitList, Close };
+                 NoRandomGacha, InfiniteSt, HardMode, MaxAll, UnitList, Close };
 enum class Kind { Header, Option, Stepper, Note, Button, Segments };
 struct Row {
     Kind kind;
@@ -171,8 +171,15 @@ std::vector<Row> page_rows() {
             r.push_back({Kind::Note, "The game's own banners and rates."});
         }
         r.push_back({Kind::Note, "Applies the next time you open Summon."});
-        r.push_back({Kind::Header, "Battle"});
-        r.push_back({Kind::Note, "Coming soon."});
+        r.push_back({Kind::Header, "No Overleveling Bosses (Hard Mode)"});
+        Row hard{Kind::Segments, "", false, Act::HardMode};
+        hard.segs = {"Hard Mode", "Off"};
+        hard.sel = g_s.hard_mode ? 0 : 1;
+        r.push_back(hard);
+        r.push_back({Kind::Note, "In every quest, units above its recommended"});
+        r.push_back({Kind::Note, "level (\xE6\x8E\xA8\xE5\xA5\xA8Lv) fight at that level, with evolution"});
+        r.push_back({Kind::Note, "capped to match. Saved units don't change."});
+        r.push_back({Kind::Note, "Applies from the next battle."});
         break;
     }
     case kSaves:
@@ -502,6 +509,7 @@ void save_changes() {
     if (g_s.render_scale != b.render_scale) out.render_scale = g_s.render_scale;
     if (g_s.no_random_gacha != b.no_random_gacha) out.no_random_gacha = g_s.no_random_gacha;
     if (g_s.infinite_st != b.infinite_st) out.infinite_st = g_s.infinite_st;
+    if (g_s.hard_mode != b.hard_mode) out.hard_mode = g_s.hard_mode;
     app::save_settings(g_path, out);
 }
 
@@ -560,10 +568,12 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         break;
     case Act::NoRandomGacha:
     case Act::InfiniteSt:
+    case Act::HardMode:
         if (seg < 0) return;
-        (r.act == Act::NoRandomGacha ? g_s.no_random_gacha : g_s.infinite_st) = seg == 0;
+        (r.act == Act::NoRandomGacha ? g_s.no_random_gacha : r.act == Act::InfiniteSt ? g_s.infinite_st : g_s.hard_mode) = seg == 0;
         app::bridge::write_options(g_s);
-        LOG_I("settings: %s %s", r.act == Act::NoRandomGacha ? "no random gacha" : "infinite ST", seg == 0 ? "on" : "off");
+        LOG_I("settings: %s %s", r.act == Act::NoRandomGacha ? "no random gacha" : r.act == Act::InfiniteSt ? "infinite ST" : "hard mode",
+              seg == 0 ? "on" : "off");
         break;
     case Act::MaxAll:
         if (g_cmd_seq > 0) return;   // one command at a time

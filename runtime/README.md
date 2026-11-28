@@ -98,6 +98,12 @@ at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. th
   the button). Each 10-pull gives 3 summonable Megido the player doesn't own and 7 summonable orbs
   they don't own (once they own them all: random Megido / orbs at the normal rates). The tutorial's
   starter summon and the ticket summons are unchanged. "Normal summons" restores the game's banners.
+- **Gameplay > No Overleveling Bosses (Hard Mode)** (off by default): in every quest with a recommended
+  level (推奨Lv in the quest popup, `gk_quest_info.recommended_level`), units above it fight at that
+  level, with evolution capped at the stage that level needs (Lv 50 → the stage whose cap is 50);
+  orbs and 霊宝 stay, units below it are unchanged. Like the game's own level-limit quests, only the
+  battle's copy of each unit changes. Quest, dungeon, tower, raid and interstellar battles; not
+  colosseum, replays or mock battles.
 - **Cheats > Infinite ST**: stamina is never spent (the gauge stays full).
 - **Cheats > Max all unit levels / Max a unit's level...** (while playing): highest evolution (★6,
   limit break 4) and Lv 80, through the game's own evolve / exp functions. "Max a unit's level..."

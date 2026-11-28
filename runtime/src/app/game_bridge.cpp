@@ -78,7 +78,8 @@ void write_options(const Settings& s) {
     std::lock_guard lk(g_mu);
     if (g_dir.empty()) return;
     write_text(g_dir + "/m72_options.txt", std::string("no_random_gacha=") + (s.no_random_gacha ? "1" : "0") +
-                                               "\ninfinite_st=" + (s.infinite_st ? "1" : "0") + "\n");
+                                               "\ninfinite_st=" + (s.infinite_st ? "1" : "0") +
+                                               "\nhard_mode=" + (s.hard_mode ? "1" : "0") + "\n");
 }
 
 int send(const std::string& command) {
