@@ -85,6 +85,10 @@ struct Player {
     std::uint64_t played_bytes = 0;    // for GetPosition
     std::uint64_t gen = 0;             // bumped by Clear / stop: callbacks collected before are dropped
     bool in_callback = false;          // the game's buffer callback for this player is running
+    // debug (M72_SL_TRACE / M72_SL_DUMP)
+    std::atomic<bool> pull_logged{false};   // the output's first pull since the last Clear was logged
+    std::FILE* dump = nullptr;              // this play's PCM as the game queued it
+    int dump_seq = 0;
 };
 
 struct Object {
@@ -105,6 +109,19 @@ bool g_dev_tried = false;
 int g_next_player = 0;
 std::atomic<bool> g_thread_started{false};
 const bool g_trace = std::getenv("M72_SL_TRACE") != nullptr;   // debug: log player activity
+const char* const g_dump_dir = std::getenv("M72_SL_DUMP");      // debug: <dir>/p<id>_<n>_<rate>hz_<ch>ch.raw per play
+
+// debug: logs when the output first takes data from a player after a Clear (its real start)
+void SDLCALL trace_pull(void* ud, SDL_AudioStream* s, int, int total) {
+    auto* p = static_cast<Player*>(ud);
+    if (total > 0 && SDL_GetAudioStreamQueued(s) > 0 && !p->pull_logged.exchange(true))
+        LOG_I("SL player %d: output started", p->id);
+}
+
+void dump_close(Player& p) {
+    if (p.dump) std::fclose(p.dump);
+    p.dump = nullptr;
+}
 
 gaddr make_cell(const std::string& kind) {
     auto& mem = rt().mem;
@@ -283,7 +300,20 @@ void bq_enqueue(CallCtx& c) {
     if (!p) return c.ret(0);
     if (p->pending.size() >= p->max_buffers) return c.ret(kResultBufferInsufficient);
     const std::uint64_t n = c.x(2);
-    if (n && p->stream) SDL_PutAudioStreamData(p->stream, c.mem.ptr(c.x(1)), static_cast<int>(n));
+    if (n && p->stream && !SDL_PutAudioStreamData(p->stream, c.mem.ptr(c.x(1)), static_cast<int>(n))) {
+        static std::atomic<int> warned{0};
+        if (warned++ < 5) LOG_W("audio: player %d dropped %llu bytes: %s", p->id, static_cast<unsigned long long>(n), SDL_GetError());
+    }
+    if (g_trace) LOG_I("SL player %d: enqueue %llu bytes (%zu queued, state %u)", p->id,
+                       static_cast<unsigned long long>(n), p->pending.size(), p->state);
+    if (g_dump_dir && n) {
+        if (!p->dump) {
+            char path[1024];
+            std::snprintf(path, sizeof path, "%s/p%d_%03d_%dhz_%dch.raw", g_dump_dir, p->id, p->dump_seq++, p->rate, p->channels);
+            p->dump = std::fopen(path, "wb");
+        }
+        if (p->dump) std::fwrite(c.mem.ptr(c.x(1)), 1, n, p->dump);
+    }
     p->put += n;
     p->played_bytes += n;
     p->pending.push_back(p->put);
@@ -295,6 +325,9 @@ void bq_clear(CallCtx& c) {
         ++p->gen;                     // callbacks collected for the old buffers are dropped
         wait_for_callback(lk, p);     // one in progress finishes first
         if (p->stream) SDL_ClearAudioStream(p->stream);
+        if (g_trace) LOG_I("SL player %d: clear", p->id);
+        p->pull_logged = false;
+        dump_close(*p);
         p->pending.clear();
         ++p->gen;
         p->put = p->consumed_base = 0;
@@ -374,6 +407,7 @@ HLE_NAMED(sl_obj_Destroy, "SL::OBJECT::Destroy") {
         SDL_DestroyAudioStream(p->stream);   // also unbinds
         p->stream = nullptr;
     }
+    if (auto& p = it->second->player) dump_close(*p);
     for (auto& [n, cell] : it->second->itfs) g_cells.erase(cell);
     g_cells.erase(c.x(0));
     g_objects.erase(it);
@@ -400,8 +434,16 @@ HLE_NAMED(sl_eng_CreateAudioPlayer, "SL::SL_IID_ENGINE::CreateAudioPlayer") {
         p->id = ++g_next_player;
         if (device()) {
             const SDL_AudioSpec spec{bits == 8 ? SDL_AUDIO_U8 : SDL_AUDIO_S16LE, p->channels, p->rate};
-            p->stream = SDL_CreateAudioStream(&spec, nullptr);
+            // The output end must be set from the start: SDL refuses data for a stream that has no
+            // output format yet, and an unbound (stopped) stream only gets one when first bound. The
+            // game queues a stream's first buffers before it starts it (voices, music), so without
+            // this every new player lost its first 3 buffers (~0.28 s of each voice line). Binding
+            // later sets the device's mixing format, which is fine (queued data keeps its own format).
+            SDL_AudioSpec out{};
+            if (!SDL_GetAudioDeviceFormat(g_dev, &out, nullptr)) out = {SDL_AUDIO_F32, 2, 48000};
+            p->stream = SDL_CreateAudioStream(&spec, &out);
             if (!p->stream) LOG_W("audio: stream failed: %s", SDL_GetError());
+            else if (g_trace) SDL_SetAudioStreamGetCallback(p->stream, trace_pull, p.get());
         }
     }
     std::lock_guard lk(g_mu);
