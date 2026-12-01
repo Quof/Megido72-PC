@@ -274,6 +274,7 @@ struct HostThread {
     std::mutex m;
     std::condition_variable cv;
     bool done = false;
+    bool detached = false;      // nobody will join it: forgotten when it ends
     std::uint64_t retval = 0;
 };
 std::mutex g_threads_mu;
@@ -283,8 +284,9 @@ std::atomic<std::uint64_t> g_next_pthread{0x7000};
 
 HLE_FN(pthread_create) {
     const gaddr out = c.x(0), start = c.x(2), arg = c.x(3);
-    std::uint64_t stack = 1 << 20;
+    std::uint64_t stack = 1 << 20;   // (the game asks for 4 KiB to 1 MiB)
     auto ht = std::make_shared<HostThread>();
+    ht->detached = c.x(1) && (c.mem.r32(c.x(1)) & 1);   // pthread_attr_setdetachstate
     const std::uint64_t handle = g_next_pthread.fetch_add(0x10);
     std::string name = c.rt.sym(start);
     name = name.substr(name.find('!') + 1);
@@ -296,18 +298,26 @@ HLE_FN(pthread_create) {
     if (out) c.mem.w64(out, handle);
     LOG_I("pthread_create(%s, arg=%#llx) -> %#llx", c.rt.sym(start).c_str(), (unsigned long long)arg,
           (unsigned long long)handle);
-    ht->th = std::thread([ht, start, arg, stack, name] {
+    ht->th = std::thread([ht, handle, start, arg, stack, name] {
         platform::set_thread_name(name.c_str());
         profiler::register_current_thread(name.c_str());
         attach_guest_thread(name.c_str(), stack);
         std::uint64_t r = guest_call(start, {arg});
         if (this_thread().exit_value) r = this_thread().exit_value;
         profiler::unregister_current_thread();
-        detach_guest_thread();
-        std::lock_guard lk(ht->m);
-        ht->retval = r;
-        ht->done = true;
-        ht->cv.notify_all();
+        detach_guest_thread();   // frees its guest stack and TLS
+        bool forget;
+        {
+            std::lock_guard lk(ht->m);
+            ht->retval = r;
+            ht->done = true;
+            forget = ht->detached;
+            ht->cv.notify_all();
+        }
+        if (forget) {
+            std::lock_guard lk(g_threads_mu);
+            g_threads.erase(handle);
+        }
         LOG_I("guest thread %s exited", name.c_str());
     });
     ht->th.detach();
@@ -321,12 +331,38 @@ HLE_FN(pthread_join) {
         if (it == g_threads.end()) return c.ret(kESRCH);
         ht = it->second;
     }
-    std::unique_lock lk(ht->m);
-    ht->cv.wait(lk, [&] { return ht->done; });
-    if (c.x(1)) c.mem.w64(c.x(1), ht->retval);
+    {
+        std::unique_lock lk(ht->m);
+        ht->cv.wait(lk, [&] { return ht->done; });
+        if (c.x(1)) c.mem.w64(c.x(1), ht->retval);
+    }
+    {
+        std::lock_guard lk(g_threads_mu);   // joined: the handle is gone
+        g_threads.erase(c.x(0));
+    }
     c.ret(0);
 }
-HLE_FN(pthread_detach) { c.ret(0); }
+HLE_FN(pthread_detach) {
+    std::shared_ptr<HostThread> ht;
+    {
+        std::lock_guard lk(g_threads_mu);
+        auto it = g_threads.find(c.x(0));
+        if (it != g_threads.end()) ht = it->second;
+    }
+    if (ht) {
+        bool done;
+        {
+            std::lock_guard lk(ht->m);
+            ht->detached = true;
+            done = ht->done;
+        }
+        if (done) {
+            std::lock_guard lk(g_threads_mu);
+            g_threads.erase(c.x(0));
+        }
+    }
+    c.ret(0);
+}
 HLE_FN(pthread_exit) {
     this_thread().exit_value = c.x(0);
     c.cpu.on_thread_exit();
@@ -335,7 +371,11 @@ HLE_FN(pthread_self) { c.ret(this_thread().tid); }
 HLE_FN(pthread_equal) { c.ret(c.x(0) == c.x(1) ? 1 : 0); }
 HLE_FN(pthread_attr_init) { std::memset(c.mem.ptr(c.x(0)), 0, 56); c.ret(0); }
 HLE_FN(pthread_attr_destroy) { c.ret(0); }
-HLE_FN(pthread_attr_setdetachstate) { c.ret(0); }
+HLE_FN(pthread_attr_setdetachstate) {   // bionic keeps it in the attribute's flags word (bit 0 = detached)
+    const std::uint32_t flags = c.mem.r32(c.x(0));
+    c.mem.w32(c.x(0), c.x(1) == 1 ? flags | 1u : flags & ~1u);
+    c.ret(0);
+}
 HLE_FN(pthread_attr_setstacksize) { c.ret(0); }
 HLE_FN(pthread_setname_np) { c.ret(0); }
 HLE_FN(sched_yield) { std::this_thread::yield(); c.ret(0); }

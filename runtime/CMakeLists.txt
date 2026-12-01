@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(m72host VERSION 0.4.2 LANGUAGES C CXX)
+project(m72host VERSION 0.4.3 LANGUAGES C CXX)
 
 # m72host — native Windows/Linux runtime for Megido 72 (offline build 2.0.1).
 # Runs the game's original ARM64 libgk.so under dynarmic (ARM64 -> x86-64 JIT) and implements every
@@ -78,6 +78,7 @@ add_executable(m72host
     src/app/game_patches.cpp
     src/app/native_lz.cpp
     src/app/frame_rate.cpp
+    src/app/text_cap.cpp
     src/ui/edit_box.cpp
     src/ui/toast.cpp
     src/ui/settings_menu.cpp
@@ -202,6 +203,7 @@ if (WIN32)
     # it was started from, see platform::attach_parent_console, and always to m72host.log).
     set_target_properties(m72host PROPERTIES WIN32_EXECUTABLE ON)
     target_link_libraries(m72host PRIVATE winmm)   # timeBeginPeriod (the debugging profiler)
+    target_link_libraries(m72host PRIVATE ole32 shell32 uuid)   # IFileOperation (move to the Recycle Bin)
     if (MINGW)
         target_link_options(m72host PRIVATE -static)   # self-contained .exe (no MinGW runtime DLLs)
     endif()

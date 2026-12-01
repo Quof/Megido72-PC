@@ -5,10 +5,15 @@
 
 namespace m72::app {
 
+// The game's screen shape (Graphics > Screen shape; applies at start). Phone: the original portrait
+// 720x1280. Tablet: 3:4 (960x1280), the game's own layout for tablets. Widescreen (beta): the shape
+// of the window; the game's landscape-tablet layout keeps its menus in a 3:4 column in the middle.
+enum class Screen { Phone, Tablet, Widescreen };
+
 struct Settings {
     int window_w = 1920, window_h = 1080;   // window size in pixels (presets: 720p ... 4K)
     bool fullscreen = false;
-    bool native_scale = false;              // show the game at its own 720x1280 (1:1) when it fits
+    bool native_scale = false;              // show the game at its own design size (1:1) when it fits
     std::string background = "default";     // "default" (built-in artwork), "black", or an image path
     int volume = 100;                       // master volume 0..100
     bool mute = false;
@@ -16,16 +21,17 @@ struct Settings {
     int msaa = 4;                           // multisample anti-aliasing: 0 (off), 2, 4, 8
     int fps = 60;                           // 30 (original), 60, 120, or 0 = the display's refresh rate
     float render_scale = 3.0f;              // 0 = match the window (the game draws at its on-screen size,
-                                            // shown 1:1 - sharpest text); else 720x1280 x this (1, 1.5, 2, 3)
-    bool widescreen = false;                // Gameplay (test): the game fills the whole window, landscape, instead
-                                            // of a portrait 720x1280 picture; applies at start
+                                            // shown 1:1 - sharpest text); else the pixel count of 720x1280 x
+                                            // this (1, 1.5, 2, 3) in the screen's shape
+    Screen screen = Screen::Tablet;         // the game's screen shape; applies at start
     // Test modes (Settings menu: Gameplay / Cheats); the game patch reads them from the save area.
     bool no_random_gacha = true;            // one banner: a free 10-pull per completed quest map area / event
     bool infinite_st = true;                // stamina (ST) is never used up
     bool hard_mode = false;                 // No Overleveling Bosses: units capped at a quest's recommended level
     bool story_event_order = false;         // Event order: events listed in the main story's timeline, each
                                             // opening once the main-story chapter it comes after is cleared
-    bool story_mode = false;               // Story Mode: the game's story reader (every main-story chapter, no battles)
+    bool story_mode = false;               // Story Mode: the quest map's story list has every main-story chapter
+    bool no_gacha_popups = false;           // No Gacha Popups: no red "check this" badges, no first-time tutorial popups
     bool free_sopia_shop = false;           // Cheats: the Sopia (ソピア) shop takes no Sopia
     // The player's game files, when not found next to the program (picked on first start).
     std::string game_package;               // the XAPK (or one of its split APKs / their folder)

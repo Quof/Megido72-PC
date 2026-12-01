@@ -2,7 +2,10 @@
 
 #include <windows.h>
 #include <io.h>
+#include <objbase.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <sys/stat.h>
 
 #include <string>
@@ -116,6 +119,42 @@ std::FILE* fopen_utf8(const std::string& path, const char* mode) {
     return _wfopen(widen(path).c_str(), widen(mode).c_str());
 }
 
+// One command-line argument, quoted the way CommandLineToArgvW reads it back.
+static std::wstring quote_arg(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+    std::wstring out = L"\"";
+    std::size_t slashes = 0;
+    for (const wchar_t ch : a) {
+        if (ch == L'\\') {
+            ++slashes;
+            continue;
+        }
+        if (ch == L'"') out.append(slashes * 2 + 1, L'\\');   // backslashes before a quote are doubled
+        else out.append(slashes, L'\\');
+        out += ch;
+        slashes = 0;
+    }
+    out.append(slashes * 2, L'\\');
+    out += L'"';
+    return out;
+}
+
+bool relaunch(const std::vector<std::string>& args) {
+    std::wstring exe(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+    if (n == 0 || n >= exe.size()) return false;
+    exe.resize(n);
+    std::wstring cmd = quote_arg(exe);
+    for (const std::string& a : args) cmd += L" " + quote_arg(widen(a));
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 void set_background_priority() { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); }
 
 std::int64_t read_at(std::FILE* f, void* buf, std::size_t n, std::int64_t offset) {
@@ -153,16 +192,104 @@ StatInfo stat_utf8(const std::string& path) {
     return si;
 }
 
+namespace {
+// Watches a shell delete and stops it unless the item really goes to the Recycle Bin. Without this the
+// shell deletes for good - silently, since its own question is switched off - on drives that have no
+// Recycle Bin (USB sticks, network shares), when the bin is turned off, or when the item is too big.
+class RecycleOnly final : public IFileOperationProgressSink {
+public:
+    bool refused = false;
+    IFACEMETHODIMP QueryInterface(REFIID iid, void** out) override {
+        if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, IID_IFileOperationProgressSink)) {
+            *out = static_cast<IFileOperationProgressSink*>(this);
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return 2; }    // lives on the caller's stack
+    IFACEMETHODIMP_(ULONG) Release() override { return 1; }
+    IFACEMETHODIMP StartOperations() override { return S_OK; }
+    IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+    IFACEMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override {
+        if (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) return S_OK;
+        refused = true;
+        return E_ABORT;
+    }
+    IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP UpdateProgress(UINT, UINT) override { return S_OK; }
+    IFACEMETHODIMP ResetTimer() override { return S_OK; }
+    IFACEMETHODIMP PauseTimer() override { return S_OK; }
+    IFACEMETHODIMP ResumeTimer() override { return S_OK; }
+};
+}  // namespace
+
 bool move_to_trash(const std::string& path) {
+    // An absolute path with backslashes (the shell ignores "undo" for relative ones).
+    wchar_t full[32768];
     std::wstring w = widen(path);
     for (auto& ch : w)
         if (ch == L'/') ch = L'\\';
-    w.push_back(L'\0');   // the list ends with an extra NUL
-    SHFILEOPSTRUCTW op{};
-    op.wFunc = FO_DELETE;
-    op.pFrom = w.c_str();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+    const DWORD n = GetFullPathNameW(w.c_str(), 32768, full, nullptr);
+    if (n == 0 || n >= 32768) return false;
+    if (GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) return false;
+
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool moved = false;
+    IFileOperation* op = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op))) && op) {
+        IShellItem* item = nullptr;
+        RecycleOnly sink;
+        DWORD cookie = 0;
+        if (SUCCEEDED(op->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI)) &&
+            SUCCEEDED(SHCreateItemFromParsingName(full, nullptr, IID_PPV_ARGS(&item))) && item &&
+            SUCCEEDED(op->Advise(&sink, &cookie))) {
+            BOOL aborted = FALSE;
+            if (SUCCEEDED(op->DeleteItem(item, nullptr)) && SUCCEEDED(op->PerformOperations()) &&
+                SUCCEEDED(op->GetAnyOperationsAborted(&aborted)) && !aborted && !sink.refused)
+                moved = GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES;   // really gone from its place
+            op->Unadvise(cookie);
+        }
+        if (item) item->Release();
+        op->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return moved;
+}
+
+int raise_open_file_limit() {
+    // The C runtime allows 512 open streams unless asked for more (8192 is its ceiling).
+    for (const int n : {8192, 4096, 2048, 1024})
+        if (_setmaxstdio(n) == n) return n;
+    return _getmaxstdio();
+}
+
+bool write_file_atomic(const std::string& path, const std::string& data) {
+    const std::string part = path + ".new";
+    std::FILE* f = fopen_utf8(part, "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    ok = std::fflush(f) == 0 && ok;
+    ok = _commit(_fileno(f)) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    const std::wstring from = widen(part), to = widen(path);
+    if (ok) {
+        ok = false;
+        for (int attempt = 0; attempt < 5 && !ok; ++attempt) {   // a scanner may hold the old file for a moment
+            if (attempt) Sleep(20);
+            ok = MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        }
+    }
+    if (!ok) DeleteFileW(from.c_str());
+    return ok;
 }
 
 void set_thread_name(const char* name) {

@@ -141,9 +141,14 @@ std::uint64_t Jni::handle_of(const Ref& r) {
     if (!r) return 0;
     std::lock_guard lk(mu);
     auto it = handle_by_obj_.find(r.get());
-    if (it != handle_by_obj_.end()) return it->second;
-    const std::uint64_t h = 0x7A000000ull + 0x10ull * (handles_.size() + 1);
-    handles_[h] = r;
+    if (it != handle_by_obj_.end()) {
+        ++handles_[it->second].refs;
+        return it->second;
+    }
+    const std::uint64_t h = 0x7A000000ull + 0x10ull * ++handles_made_;
+    // Classes are canonical and live for the whole run, and the activity's handle is written into
+    // ANativeActivity.clazz: keep those handles fixed.
+    handles_[h] = Handle{r, 1, r->cls == "java/lang/Class" || r == activity};
     handle_by_obj_[r.get()] = h;
     return h;
 }
@@ -151,7 +156,99 @@ std::uint64_t Jni::handle_of(const Ref& r) {
 Ref Jni::deref(std::uint64_t h) {
     std::lock_guard lk(mu);
     auto it = handles_.find(h);
-    return it == handles_.end() ? nullptr : it->second;
+    if (it != handles_.end()) return it->second.obj;
+    if (h >= 0x7A000000ull && h <= 0x7A000000ull + 0x10ull * handles_made_) {   // one of ours, released since
+        static int warned = 0;
+        if (warned++ < 5) LOG_W("JNI: the game used reference %#llx after releasing it", (unsigned long long)h);
+    }
+    return nullptr;
+}
+
+void Jni::add_ref(std::uint64_t h) {
+    std::lock_guard lk(mu);
+    auto it = handles_.find(h);
+    if (it != handles_.end()) ++it->second.refs;
+}
+
+void Jni::release(std::uint64_t h) {
+    Ref gone;   // destroyed after the lock is dropped
+    {
+        std::lock_guard lk(mu);
+        auto it = handles_.find(h);
+        if (it == handles_.end() || it->second.pinned) return;
+        if (it->second.refs > 1) {
+            --it->second.refs;
+            return;
+        }
+        gone = std::move(it->second.obj);
+        handle_by_obj_.erase(gone.get());
+        handles_.erase(it);
+    }
+}
+
+void Jni::pin(std::uint64_t h) {
+    std::lock_guard lk(mu);
+    auto it = handles_.find(h);
+    if (it != handles_.end()) it->second.pinned = true;
+}
+
+std::size_t Jni::live_handles() {
+    std::lock_guard lk(mu);
+    return handles_.size();
+}
+
+// Local references of the calling thread that it has not deleted yet (pinned handles are not listed:
+// they never go away). Dropped by DetachCurrentThread, or when the thread ends.
+namespace {
+struct Locals {
+    std::vector<std::uint64_t> v;
+    ~Locals() {
+        for (const std::uint64_t h : v) Jni::get().release(h);
+    }
+};
+thread_local Locals t_locals;
+}  // namespace
+
+std::uint64_t Jni::local(const Ref& r) {
+    const std::uint64_t h = handle_of(r);
+    if (!h) return 0;
+    {
+        std::lock_guard lk(mu);
+        auto it = handles_.find(h);
+        if (it == handles_.end() || it->second.pinned) return h;
+    }
+    t_locals.v.push_back(h);
+    return h;
+}
+
+void Jni::new_local(std::uint64_t h) {
+    bool counted = false;
+    {
+        std::lock_guard lk(mu);
+        auto it = handles_.find(h);
+        if (it != handles_.end() && !it->second.pinned) {
+            ++it->second.refs;
+            counted = true;
+        }
+    }
+    if (counted) t_locals.v.push_back(h);
+}
+
+void Jni::delete_local(std::uint64_t h) {
+    auto& v = t_locals.v;
+    for (std::size_t i = v.size(); i-- > 0;) {
+        if (v[i] == h) {
+            v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+    release(h);   // (also a reference made on another thread: as before)
+}
+
+void Jni::drop_locals() {
+    std::vector<std::uint64_t> v;
+    v.swap(t_locals.v);
+    for (const std::uint64_t h : v) release(h);
 }
 
 std::uint64_t Jni::method_id(const std::string& cls, const std::string& name, const std::string& sig, bool st) {
@@ -264,7 +361,7 @@ void return_value(CallCtx& c, char kind, const Value& v) {
     case 'V': return;
     case 'F': return c.ret_f(static_cast<float>(v.d));
     case 'D': return c.ret_d(v.d);
-    case 'O': return c.ret(J().handle_of(v.obj));
+    case 'O': return c.ret(J().local(v.obj));
     default: return c.ret(static_cast<std::uint64_t>(v.i));
     }
 }
@@ -324,28 +421,31 @@ HLE_NAMED(jni_GetVersion, "JNI::GetVersion") { c.ret(0x00010006); }
 HLE_NAMED(jni_FindClass, "JNI::FindClass") {
     std::string n(c.str(1));
     for (auto& ch : n) if (ch == '.') ch = '/';
-    c.ret(J().handle_of(class_object(n)));
+    c.ret(J().local(class_object(n)));
 }
 HLE_NAMED(jni_GetSuperclass, "JNI::GetSuperclass") {
     static const std::unordered_map<std::string, std::string> sup = {
         {"local/mediav/MyNativeActivity", "android/app/NativeActivity"}};
     auto it = sup.find(class_name_of(c.x(1)));
-    c.ret(it == sup.end() ? 0 : J().handle_of(class_object(it->second)));
+    c.ret(it == sup.end() ? 0 : J().local(class_object(it->second)));
 }
 HLE_NAMED(jni_IsAssignableFrom, "JNI::IsAssignableFrom") { c.ret(1); }
-HLE_NAMED(jni_NewGlobalRef, "JNI::NewGlobalRef") { c.ret(c.x(1)); }
-HLE_NAMED(jni_NewLocalRef, "JNI::NewLocalRef") { c.ret(c.x(1)); }
-HLE_NAMED(jni_NewWeakGlobalRef, "JNI::NewWeakGlobalRef") { c.ret(c.x(1)); }
+// A handle stands for all references to its object (see Jni::handle_of), so New*Ref returns the same
+// handle with one more reference and Delete*Ref drops one. The game deletes the local reference of
+// every text bitmap and string it gets; before references were counted, those all stayed alive.
+HLE_NAMED(jni_NewGlobalRef, "JNI::NewGlobalRef") { J().add_ref(c.x(1)); c.ret(c.x(1)); }
+HLE_NAMED(jni_NewLocalRef, "JNI::NewLocalRef") { J().new_local(c.x(1)); c.ret(c.x(1)); }
+HLE_NAMED(jni_NewWeakGlobalRef, "JNI::NewWeakGlobalRef") { J().add_ref(c.x(1)); c.ret(c.x(1)); }
 HLE_NAMED(jni_PopLocalFrame, "JNI::PopLocalFrame") { c.ret(c.x(1)); }
-HLE_NAMED(jni_DeleteGlobalRef, "JNI::DeleteGlobalRef") {}
-HLE_NAMED(jni_DeleteLocalRef, "JNI::DeleteLocalRef") {}
-HLE_NAMED(jni_DeleteWeakGlobalRef, "JNI::DeleteWeakGlobalRef") {}
+HLE_NAMED(jni_DeleteGlobalRef, "JNI::DeleteGlobalRef") { J().release(c.x(1)); }
+HLE_NAMED(jni_DeleteLocalRef, "JNI::DeleteLocalRef") { J().delete_local(c.x(1)); }
+HLE_NAMED(jni_DeleteWeakGlobalRef, "JNI::DeleteWeakGlobalRef") { J().release(c.x(1)); }
 HLE_NAMED(jni_PushLocalFrame, "JNI::PushLocalFrame") { c.ret(0); }
 HLE_NAMED(jni_EnsureLocalCapacity, "JNI::EnsureLocalCapacity") { c.ret(0); }
 HLE_NAMED(jni_IsSameObject, "JNI::IsSameObject") { c.ret(c.x(1) == c.x(2) ? 1 : 0); }
 HLE_NAMED(jni_GetObjectRefType, "JNI::GetObjectRefType") { c.ret(2); }
 HLE_NAMED(jni_ExceptionCheck, "JNI::ExceptionCheck") { c.ret(J().pending ? 1 : 0); }
-HLE_NAMED(jni_ExceptionOccurred, "JNI::ExceptionOccurred") { c.ret(J().handle_of(J().pending)); }
+HLE_NAMED(jni_ExceptionOccurred, "JNI::ExceptionOccurred") { c.ret(J().local(J().pending)); }
 HLE_NAMED(jni_ExceptionClear, "JNI::ExceptionClear") { J().pending.reset(); }
 HLE_NAMED(jni_ExceptionDescribe, "JNI::ExceptionDescribe") {}
 HLE_NAMED(jni_MonitorEnter, "JNI::MonitorEnter") { c.ret(0); }
@@ -356,7 +456,7 @@ HLE_NAMED(jni_FatalError, "JNI::FatalError") {
 }
 HLE_NAMED(jni_GetObjectClass, "JNI::GetObjectClass") {
     Ref o = J().deref(c.x(1));
-    c.ret(J().handle_of(class_object(o ? o->cls : "java/lang/Object")));
+    c.ret(J().local(class_object(o ? o->cls : "java/lang/Object")));
 }
 HLE_NAMED(jni_IsInstanceOf, "JNI::IsInstanceOf") {
     Ref o = J().deref(c.x(1));
@@ -379,7 +479,7 @@ HLE_NAMED(jni_GetStaticObjectField, "JNI::GetStaticObjectField") {
     if (!f) return c.ret(0);
     auto it = static_fields().find(f->cls + "." + f->name);
     if (it == static_fields().end()) LOG_W("JAVA static field unknown: %s.%s", f->cls.c_str(), f->name.c_str());
-    c.ret(it == static_fields().end() ? 0 : J().handle_of(it->second.obj));
+    c.ret(it == static_fields().end() ? 0 : J().local(it->second.obj));
 }
 HLE_NAMED(jni_GetStaticIntField, "JNI::GetStaticIntField") {
     const auto* f = J().field(c.x(2));
@@ -391,7 +491,7 @@ HLE_NAMED(jni_GetObjectField, "JNI::GetObjectField") {
     const auto* f = J().field(c.x(2));
     if (!o || !f) return c.ret(0);
     auto it = o->fields.find(f->name);
-    c.ret(it == o->fields.end() ? 0 : J().handle_of(it->second.obj));
+    c.ret(it == o->fields.end() ? 0 : J().local(it->second.obj));
 }
 HLE_NAMED(jni_GetIntField, "JNI::GetIntField") {
     Ref o = J().deref(c.x(1));
@@ -401,7 +501,7 @@ HLE_NAMED(jni_GetIntField, "JNI::GetIntField") {
     c.ret(it == o->fields.end() ? 0 : static_cast<std::uint64_t>(it->second.i));
 }
 HLE_NAMED(jni_NewStringUTF, "JNI::NewStringUTF") {
-    c.ret(c.x(1) ? J().handle_of(make_string(std::string(c.str(1)))) : 0);
+    c.ret(c.x(1) ? J().local(make_string(std::string(c.str(1)))) : 0);
 }
 HLE_NAMED(jni_GetStringUTFChars, "JNI::GetStringUTFChars") {
     Ref o = J().deref(c.x(1));
@@ -436,7 +536,9 @@ HLE_NAMED(jni_GetJavaVM, "JNI::GetJavaVM") { c.mem.w64(c.x(1), J().vm()); c.ret(
 HLE_NAMED(jvm_GetEnv, "JVM::GetEnv") { c.mem.w64(c.x(1), J().env()); c.ret(0); }
 HLE_NAMED(jvm_AttachCurrentThread, "JVM::AttachCurrentThread") { c.mem.w64(c.x(1), J().env()); c.ret(0); }
 HLE_NAMED(jvm_AttachCurrentThreadAsDaemon, "JVM::AttachCurrentThreadAsDaemon") { c.mem.w64(c.x(1), J().env()); c.ret(0); }
-HLE_NAMED(jvm_DetachCurrentThread, "JVM::DetachCurrentThread") { c.ret(0); }
+// Like ART: detaching frees every local reference the thread still holds. The game relies on it -
+// its helpers delete some of their locals (a text bitmap) and leave the rest (the strings) to this.
+HLE_NAMED(jvm_DetachCurrentThread, "JVM::DetachCurrentThread") { J().drop_locals(); c.ret(0); }
 
 // ================================================================================ strings, arrays, objects, fields
 namespace {
@@ -501,7 +603,7 @@ template <char T>
 void new_array(CallCtx& c) {
     auto o = make_object(std::string("[") + T);
     o->bytes.assign(static_cast<std::size_t>(c.i32(1)) * static_cast<std::size_t>(elem_size(T)), 0);
-    c.ret(J().handle_of(o));
+    c.ret(J().local(o));
 }
 template <char T>
 void get_elements(CallCtx& c) {
@@ -577,7 +679,7 @@ void get_field(CallCtx& c) {
     const Value v = field_value(c, Static);
     if constexpr (K == 'F') c.ret_f(static_cast<float>(v.d));
     else if constexpr (K == 'D') c.ret_d(v.d);
-    else if constexpr (K == 'O') c.ret(J().handle_of(v.obj));
+    else if constexpr (K == 'O') c.ret(J().local(v.obj));
     else c.ret(static_cast<std::uint64_t>(v.i));
 }
 template <char K, bool Static>
@@ -603,7 +705,7 @@ void register_fields(const char* type) {
 
 void new_object_common(CallCtx& c, std::vector<Value> args) {
     auto o = make_object(class_name_of(c.x(1)));
-    const std::uint64_t h = J().handle_of(o);
+    const std::uint64_t h = J().local(o);
     J().invoke(h, c.x(2), args);   // constructor model, if any
     c.ret(h);
 }
@@ -634,7 +736,7 @@ struct RegisterArrays {
 }  // namespace
 
 HLE_NAMED(jni_NewString, "JNI::NewString") {
-    c.ret(J().handle_of(make_string(from_utf16(c.mem.ptr<char16_t>(c.x(1)), static_cast<std::size_t>(c.i32(2))))));
+    c.ret(J().local(make_string(from_utf16(c.mem.ptr<char16_t>(c.x(1)), static_cast<std::size_t>(c.i32(2))))));
 }
 HLE_NAMED(jni_GetStringLength, "JNI::GetStringLength") {
     Ref o = J().deref(c.x(1));
@@ -668,19 +770,19 @@ HLE_NAMED(jni_GetStringUTFRegion, "JNI::GetStringUTFRegion") {
 HLE_NAMED(jni_NewObjectArray, "JNI::NewObjectArray") {
     auto o = make_object("[L" + class_name_of(c.x(2)) + ";");
     o->elems.assign(static_cast<std::size_t>(c.i32(1)), J().deref(c.x(3)));
-    c.ret(J().handle_of(o));
+    c.ret(J().local(o));
 }
 HLE_NAMED(jni_GetObjectArrayElement, "JNI::GetObjectArrayElement") {
     Ref o = J().deref(c.x(1));
     const auto i = static_cast<std::size_t>(c.i32(2));
-    c.ret(o && i < o->elems.size() ? J().handle_of(o->elems[i]) : 0);
+    c.ret(o && i < o->elems.size() ? J().local(o->elems[i]) : 0);
 }
 HLE_NAMED(jni_SetObjectArrayElement, "JNI::SetObjectArrayElement") {
     Ref o = J().deref(c.x(1));
     const auto i = static_cast<std::size_t>(c.i32(2));
     if (o && i < o->elems.size()) o->elems[i] = J().deref(c.x(3));
 }
-HLE_NAMED(jni_AllocObject, "JNI::AllocObject") { c.ret(J().handle_of(make_object(class_name_of(c.x(1))))); }
+HLE_NAMED(jni_AllocObject, "JNI::AllocObject") { c.ret(J().local(make_object(class_name_of(c.x(1))))); }
 HLE_NAMED(jni_NewObject, "JNI::NewObject") {
     VarArgs va(c, 3, 0);
     new_object_common(c, read_args(c.x(2), va, false));
@@ -697,7 +799,7 @@ HLE_NAMED(jni_NewDirectByteBuffer, "JNI::NewDirectByteBuffer") {
     auto o = make_object("java/nio/ByteBuffer");
     o->fields["address"] = Value::I(static_cast<std::int64_t>(c.x(1)));
     o->fields["capacity"] = Value::I(static_cast<std::int64_t>(c.x(2)));
-    c.ret(J().handle_of(o));
+    c.ret(J().local(o));
 }
 HLE_NAMED(jni_GetDirectBufferAddress, "JNI::GetDirectBufferAddress") {
     Ref o = J().deref(c.x(1));

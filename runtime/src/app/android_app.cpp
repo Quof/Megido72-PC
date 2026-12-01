@@ -82,16 +82,21 @@ void touch(int action, float x, float y) {
 }
 void key(int keycode, bool down) { ndk::push_input({1, down ? 0 : 1, 0, 0, keycode}); }
 
-// Widescreen (test mode): the game gets a landscape screen of the window's shape instead of the
-// portrait 720x1280 one. The game has its own layout for wide screens (uiutl.isFakeLandscape: its
-// menus in a 3:4 column, 3D cameras and the UI camera's width follow the screen's shape); the game
-// patch fills in the rest. Design space: 1280 high, as wide as the window's shape. The render
-// resolution keeps the pixel count of the portrait one at the same scale (3x: 3840x2160 at 16:9), or
-// matches the window.
-void setup_widescreen(float render_scale) {
-    int pw = 0, ph = 0;
-    window::drawable_size(&pw, &ph);
-    const float a = std::clamp(ph > 0 ? static_cast<float>(pw) / static_cast<float>(ph) : 16.0f / 9.0f, 4.0f / 3.0f, 2.4f);
+// Screen shapes other than the phone's portrait 720x1280 (Graphics > Screen shape):
+// Tablet (default): 3:4 (960x1280). The game has its own layout for tablets (menus and backgrounds as wide as
+// the screen, uiutl.calcFitOffsetX).
+// Widescreen (beta): a landscape screen of the window's shape. The game has its own layout for wide
+// screens (uiutl.isFakeLandscape: its menus in the same 3:4 column as a tablet's, 3D cameras and the
+// UI camera's width follow the screen's shape); the game patch fills in the rest.
+// Design space: 1280 high, as wide as the shape. The render resolution keeps the pixel count of the
+// portrait one at the same scale (3x: 3840x2160 at 16:9, 2494x3326 at 3:4), or matches the window.
+void setup_screen(app::Screen shape, float render_scale) {
+    float a = 3.0f / 4.0f;
+    if (shape == app::Screen::Widescreen) {
+        int pw = 0, ph = 0;
+        window::drawable_size(&pw, &ph);
+        a = std::clamp(ph > 0 ? static_cast<float>(pw) / static_cast<float>(ph) : 16.0f / 9.0f, 4.0f / 3.0f, 2.4f);
+    }
     const int dw = static_cast<int>(std::lround(1280.0f * a)) & ~1, dh = 1280;
     ndk::set_design_size(dw, dh);
     window::set_game_size(dw, dh);
@@ -106,8 +111,9 @@ void setup_widescreen(float render_scale) {
         sw = static_cast<int>(std::lround(h * static_cast<float>(dw) / dh)) & ~1;
     }
     ndk::set_screen_size(sw, sh);
-    gles::set_void_fill(true);
-    LOG_I("widescreen: design space %dx%d, render resolution %dx%d", dw, dh, sw, sh);
+    if (shape == app::Screen::Widescreen) gles::set_void_fill(true);
+    LOG_I("%s: design space %dx%d, render resolution %dx%d", shape == app::Screen::Widescreen ? "widescreen" : "tablet",
+          dw, dh, sw, sh);
 }
 }  // namespace
 
@@ -135,8 +141,8 @@ int run(Runtime& r, const BootOptions& opt) {
     if (opt.window) {
         if (!open_window(opt)) return 1;
         ui::settings_menu::game_started();
-        if (opt.display.widescreen) {
-            setup_widescreen(opt.display.render_scale);
+        if (opt.display.screen != app::Screen::Phone) {
+            setup_screen(opt.display.screen, opt.display.render_scale);
         } else if (opt.display.render_scale <= 0) {
             // "Match window": the game draws at exactly the size it is shown (1:1, sharpest text).
             const window::Rect lr = window::letterbox_pixels();
@@ -215,6 +221,10 @@ int run(Runtime& r, const BootOptions& opt) {
             ui::toast::tick();
             ui::editbox::tick();
             ui::settings_menu::tick();
+            if (ui::settings_menu::restart_requested()) {   // Settings > Saves: another save slot
+                LOG_I("closing the game to restart into another save slot");
+                break;
+            }
         }
         const std::uint64_t frames = gles::frames_swapped();
         const double secs = std::chrono::duration<double>(clock::now() - t0).count();
@@ -247,8 +257,9 @@ int run(Runtime& r, const BootOptions& opt) {
         }
         if (clock::now() - last_report > std::chrono::seconds(10)) {
             last_report = clock::now();
-            LOG_I("status: %.0f s, %llu frames, %llu draws/frame, heap %.0f MB", secs, (unsigned long long)frames,
-                  (unsigned long long)gles::draws_last_frame(), r.mem.heap().live_bytes() / 1e6);
+            LOG_I("status: %.0f s, %llu frames, %llu draws/frame, heap %.0f MB, mmap arena %.0f MB, %zu Java refs", secs,
+                  (unsigned long long)frames, (unsigned long long)gles::draws_last_frame(), r.mem.heap().live_bytes() / 1e6,
+                  r.mem.mmap().live_bytes() / 1e6, jni::Jni::get().live_handles());
         }
         if (opt.stop_after_frames && frames >= opt.stop_after_frames) {
             LOG_I("stopping: reached %llu frames in %.1f s", (unsigned long long)frames, secs);

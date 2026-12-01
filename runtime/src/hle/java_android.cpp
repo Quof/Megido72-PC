@@ -341,8 +341,9 @@ void prefs_load() {
     }
 }
 void prefs_store() {
-    std::ofstream out(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(prefs_path().data()), prefs_path().size())));
-    for (auto& [k, v] : g_prefs) out << esc(k, false) << '\t' << esc(v, false) << '\n';
+    std::string out;
+    for (auto& [k, v] : g_prefs) out += esc(k, false) + '\t' + esc(v, false) + '\n';
+    if (!platform::write_file_atomic(prefs_path(), out)) LOG_W("could not write %s", prefs_path().c_str());
 }
 std::string prefs_get(const std::string& k) {
     std::lock_guard lk(g_prefs_mu);

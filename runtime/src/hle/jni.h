@@ -56,9 +56,22 @@ public:
     gaddr vm() const { return vm_; }
     Ref activity;                                      // the MyNativeActivity instance
 
-    // handles
+    // handles. One handle per object, counted: every handle_of / New*Ref adds a reference and every
+    // Delete*Ref drops one; at zero the handle is forgotten, so the object (a text bitmap, a string)
+    // can be freed. Pinned handles (the activity, classes) are never forgotten.
     std::uint64_t handle_of(const Ref& r);
     Ref deref(std::uint64_t h);
+    void add_ref(std::uint64_t h);
+    void release(std::uint64_t h);
+    void pin(std::uint64_t h);
+    std::size_t live_handles();
+    // Local references, as JNI functions hand them to the game: counted like handle_of, and also
+    // listed for the calling thread, whose DetachCurrentThread (or end) drops the ones it has not
+    // deleted itself - as ART does, and as the game expects for the strings it creates.
+    std::uint64_t local(const Ref& r);
+    void new_local(std::uint64_t h);        // NewLocalRef
+    void delete_local(std::uint64_t h);     // DeleteLocalRef
+    void drop_locals();                     // DetachCurrentThread
     std::uint64_t method_id(const std::string& cls, const std::string& name, const std::string& sig, bool is_static);
     std::uint64_t field_id(const std::string& cls, const std::string& name, const std::string& sig, bool is_static);
     struct Member { std::string cls, name, sig; bool is_static; };
@@ -72,8 +85,14 @@ public:
 
 private:
     gaddr env_ = 0, vm_ = 0;
-    std::unordered_map<std::uint64_t, Ref> handles_;
+    struct Handle {
+        Ref obj;
+        std::uint64_t refs = 0;
+        bool pinned = false;
+    };
+    std::unordered_map<std::uint64_t, Handle> handles_;
     std::unordered_map<const Object*, std::uint64_t> handle_by_obj_;
+    std::uint64_t handles_made_ = 0;                   // handle numbers are never reused
     std::vector<Member> methods_, fields_;
     std::unordered_map<std::string, std::uint64_t> method_index_, field_index_;
 };

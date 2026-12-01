@@ -1,5 +1,6 @@
 #include "platform/platform.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -7,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <climits>
@@ -16,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace m72::platform {
 
@@ -69,6 +72,28 @@ void sleep_ns(std::int64_t ns) {
 std::vector<std::string> utf8_args(int argc, char** argv) { return std::vector<std::string>(argv, argv + argc); }
 
 std::FILE* fopen_utf8(const std::string& path, const char* mode) { return std::fopen(path.c_str(), mode); }
+
+bool relaunch(const std::vector<std::string>& args) {
+    char exe[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) return false;
+    exe[n] = 0;
+    std::vector<std::string> all{exe};
+    all.insert(all.end(), args.begin(), args.end());
+    std::vector<char*> argv;
+    for (std::string& a : all) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    // What this process has open (the window's display connection, audio, files) must not live on in
+    // the new program: close-on-exec, so that all of it stays usable if the exec fails.
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0 || max_fd > 65536) max_fd = 65536;
+    for (int fd = 3; fd < max_fd; ++fd) {
+        const int flags = fcntl(fd, F_GETFD);
+        if (flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+    execv(exe, argv.data());   // the same process, so whatever started the game still sees it running
+    return false;
+}
 
 void set_background_priority() {
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 19);
@@ -146,6 +171,31 @@ bool move_to_trash(const std::string& path) {
     fs::rename(src, trash / "files" / name, ec);
     if (ec) fs::remove(info, ec);
     return !ec;
+}
+
+int raise_open_file_limit() {
+    struct rlimit rl {};
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return 1024;
+    const rlim_t want = 16384;
+    if (rl.rlim_cur < want) {
+        struct rlimit more = rl;
+        more.rlim_cur = rl.rlim_max == RLIM_INFINITY ? want : std::min<rlim_t>(rl.rlim_max, want);
+        if (more.rlim_cur > rl.rlim_cur && setrlimit(RLIMIT_NOFILE, &more) == 0) rl = more;
+    }
+    return rl.rlim_cur > static_cast<rlim_t>(INT_MAX) ? INT_MAX : static_cast<int>(rl.rlim_cur);
+}
+
+bool write_file_atomic(const std::string& path, const std::string& data) {
+    const std::string part = path + ".new";
+    std::FILE* f = std::fopen(part.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    ok = std::fflush(f) == 0 && ok;
+    ok = fsync(fileno(f)) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) ok = std::rename(part.c_str(), path.c_str()) == 0;
+    if (!ok) std::remove(part.c_str());
+    return ok;
 }
 
 void set_thread_name(const char* name) {

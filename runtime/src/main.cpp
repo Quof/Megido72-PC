@@ -1,12 +1,14 @@
 // m72host — native runtime for Megido 72 (offline build 2.0.1) on Windows and Linux.
 //
 // Start-up: find the player's game files (next to the program, settings.ini, or chosen in dialogs),
-// prepare them (an XAPK's APKs are extracted once), pick a save slot (launcher screen), then load the
-// game's ARM64 libraries and run it.
+// prepare them (an XAPK's APKs are extracted once), open the save slot in use (the first start asks:
+// import a phone save, or start a new game; Settings > Saves changes slots later), then load the game's
+// ARM64 libraries and run it.
 //
 // Stages:
 //   init : load the game's ARM64 libraries, bind imports, run static constructors + JNI_OnLoad.
 //   boot : init, then play the Android lifecycle and let the game run (default).
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #include "app/game_bridge.h"
 #include "app/game_files.h"
 #include "app/game_patches.h"
+#include "app/text_cap.h"
 #include "app/native_lz.h"
 #include "app/save_slots.h"
 #include "core/cpu.h"
@@ -81,7 +84,10 @@ static void usage() {
         "  --game FILE           the XAPK / APKS / APKM, a merged APK, or split APKs (their folder, or\n"
         "                        --game once per file)\n"
         "  --data DIR            the game data folder\n"
-        "  --slot ID             play this save slot (skips the launcher screen)\n"
+        "  --slot ID             play this save slot in this run (default: the save in use; Settings >\n"
+        "                        Saves changes it)\n"
+        "  --launcher            show the save launcher first (new save / select / delete a save), e.g.\n"
+        "                        when the save in use does not load\n"
         "  --stage init|boot     init: static constructors only; boot: run the game (default)\n"
         "  --headless            no window (GL stubs) - for tests\n"
         "  --background          open the window behind other windows without taking focus (tests;\n"
@@ -89,20 +95,22 @@ static void usage() {
         "  --mute / --sound      game sound off / on for this run (default: settings.ini)\n"
         "  --frames N            stop after N rendered frames\n"
         "  --seconds S           stop after S seconds (window mode: default = until closed)\n"
-        "  --taps F:X:Y,...      inject a tap at game coordinates (X,Y) on frame F (720x1280 portrait)\n"
+        "  --taps F:X:Y,...      inject a tap at game coordinates (X,Y) on frame F (design space: 1280 high)\n"
         "  --screenshot F:FILE   save frame F as PNG (repeatable)\n"
         "  --type F:TEXT         type TEXT into an open text box on frame F (<enter>, <esc>)\n"
         "  --launcher-script S   drive the launcher screen (tests): steps separated by ';' -\n"
         "                        wait:FRAMES, tap:X:Y (720x1280), key:back, shot:FILE\n"
         "  --window WxH|fullscreen   window size in pixels (default 1920x1080; saved in settings.ini)\n"
-        "  --scale fit|native    game picture: fill the window height, or 720x1280 at 1:1 when it fits\n"
+        "  --scale fit|native    game picture: fill the window height, or its own size at 1:1 when it fits\n"
         "  --fps 30|60|120|display   frame rate (default 60)\n"
         "  --msaa 0|2|4|8        multisample anti-aliasing (default 4)\n"
         "  --render-scale S      720x1280 x S (1, 1.5, 2, 3; default 3) or match (draw at the on-screen size)\n"
-        "  --widescreen on|off   the game fills the whole window, landscape (test mode; default: settings.ini)\n"
-        "  --new-game            new game from the prologue in the \"newgame\" folder (skips the launcher)\n"
-        "  --profile NAME        use save folder NAME (e.g. a throwaway one for testing; skips the launcher)\n"
-        "  --fresh-save          wipe that save folder first\n"
+        "  --screen tablet|phone|widescreen   the game's screen shape: 3:4, the original 720x1280, or the\n"
+        "                        window's shape (beta) (default: settings.ini, else tablet)\n"
+        "  --widescreen on|off   same as --screen widescreen / --screen tablet\n"
+        "  --new-game            new game from the prologue in the \"newgame\" folder (no save slot)\n"
+        "  --profile NAME        use save folder NAME (e.g. a throwaway one for testing; no save slot)\n"
+        "  --fresh-save          wipe that save folder first (only with --profile or --new-game)\n"
         "  --root DIR            development checkout (auto-detected)\n"
         "  --trace-imports       log every host call (very slow)\n"
         "  --py FILE             also run this Python 2.7 file inside the game (debugging)\n"
@@ -262,15 +270,31 @@ std::string prepare_package(const std::string& package, const std::string& cache
     worker.join();
     return cancel ? "cancelled" : err;
 }
+
+// The arguments for the restart into another save slot (Settings > Saves): this run's, without the
+// ones that choose a save or script a test (the new run would repeat the scripted clicks).
+std::vector<std::string> restart_args(const std::vector<std::string>& args) {
+    static const char* const kWithValue[] = {"--slot", "--profile", "--launcher-script", "--taps", "--click",
+                                             "--type", "--screenshot", "--py"};
+    static const char* const kAlone[] = {"--new-game", "--fresh-save", "--launcher"};
+    std::vector<std::string> out;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto is = [&](const char* name) { return a == name; };
+        if (std::any_of(std::begin(kWithValue), std::end(kWithValue), is)) ++i;   // and its value
+        else if (std::none_of(std::begin(kAlone), std::end(kAlone), is)) out.push_back(a);
+    }
+    return out;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     Options opt;
     opt.stage = "boot";
     app::BootOptions boot;
-    bool fresh = false, new_game = false;
+    bool fresh = false, new_game = false, show_launcher = false;
     std::string profile, slot_id, cli_game, cli_data;
-    std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa, cli_widescreen;
+    std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa, cli_screen;
     int cli_mute = -1;   // -1: settings.ini
     std::vector<std::string> launcher_script;
     platform::attach_parent_console();
@@ -283,6 +307,7 @@ int main(int argc, char** argv) {
         else if (a == "--game") cli_game += (cli_game.empty() ? "" : std::string(1, gf::kSep)) + next();   // repeatable: split APKs
         else if (a == "--data") cli_data = next();
         else if (a == "--slot") slot_id = next();
+        else if (a == "--launcher") show_launcher = true;
         else if (a == "--stage") opt.stage = next();
         else if (a == "--log") opt.log_path = next();
         else if (a == "--trace-imports") opt.trace_imports = true;
@@ -300,7 +325,11 @@ int main(int argc, char** argv) {
         else if (a == "--fps") cli_fps = next();
         else if (a == "--msaa") cli_msaa = next();
         else if (a == "--render-scale") cli_render_scale = next();
-        else if (a == "--widescreen") cli_widescreen = next();
+        else if (a == "--widescreen") {
+            const std::string v = next();
+            cli_screen = v == "on" || v == "yes" || v == "1" ? "widescreen" : "tablet";
+        }
+        else if (a == "--screen") cli_screen = next();
         else if (a == "--launcher-script") {
             const std::string s = next();
             for (std::size_t p = 0; p <= s.size();) {
@@ -346,6 +375,12 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 2; }
     }
 
+    if (fresh && profile.empty() && !new_game) {   // it would wipe the save slot in use
+        std::fprintf(stderr, "--fresh-save clears the save folder, so it needs --profile NAME or --new-game "
+                             "(it never clears a save slot)\n");
+        return 2;
+    }
+
     // ---- where this program keeps its files
     // Standalone: next to the program (portable), or the per-user data folder when that is read-only.
     // Development checkout (no game files next to the program): runtime/settings.ini, runtime/save/.
@@ -384,7 +419,10 @@ int main(int argc, char** argv) {
     if (!cli_msaa.empty()) boot.display.msaa = std::max(0, std::min(8, std::atoi(cli_msaa.c_str())));
     if (!cli_render_scale.empty())
         boot.display.render_scale = cli_render_scale == "match" ? 0.0f : std::max(1.0f, std::min(3.0f, static_cast<float>(std::atof(cli_render_scale.c_str()))));
-    if (!cli_widescreen.empty()) boot.display.widescreen = cli_widescreen == "on" || cli_widescreen == "yes" || cli_widescreen == "1";
+    if (!cli_screen.empty())
+        boot.display.screen = cli_screen == "widescreen" ? app::Screen::Widescreen
+                            : cli_screen == "phone"      ? app::Screen::Phone
+                                                         : app::Screen::Tablet;
 
     log_open(opt.log_path.c_str());
     log_set_echo(true);
@@ -491,7 +529,7 @@ int main(int argc, char** argv) {
             log_close();
             return 0;
         }
-    } else if (interactive) {
+    } else if (interactive && show_launcher) {
         lu::Options lo;
         lo.saves_root = saves;
         const lu::Result r = lu::run(lo);
@@ -501,10 +539,20 @@ int main(int argc, char** argv) {
             return 0;
         }
         slot = r.slot;
+    } else if (interactive) {
+        // Straight into the save in use: the one chosen last. Saves from before that was recorded (or
+        // after its folder was removed by hand): the most recently played one.
+        const std::vector<app::slots::Slot> all = app::slots::list(saves);
+        const std::string in_use = app::slots::current(saves);
+        slot = all.front();
+        for (const auto& s : all)
+            if (s.id == in_use) slot = s;
     } else {
         opt.save_dir = saves + "/continue";   // headless tests: the imported save
     }
     if (!slot.id.empty()) {
+        if (slot_id.empty()) app::slots::set_current(saves, slot.id);   // (--slot: this run only)
+        if (interactive) ui::settings_menu::set_playing_slot(slot.id);
         opt.save_dir = slot.dir;
         hide_phone_save = !slot.uses_data_folder_save();
         LOG_I("save slot %s \"%s\" (%s)", slot.id.c_str(), slot.label.c_str(),
@@ -535,10 +583,12 @@ int main(int argc, char** argv) {
     app::patches::install(runtime);
     app::native_lz::install(runtime);
     app::framerate::install(runtime);
+    app::text_cap::install(runtime);
 
     // File system, assets, Java side.
     const std::string pkg = "com.dena.a12021245";
     auto& v = vfs::instance();
+    v.set_open_file_limit(platform::raise_open_file_limit());   // the game's archives stay open once read
     v.set_save_root(opt.save_dir);
     if (hide_phone_save) {
         v.hide_original_prefix("_xxx_");   // the save keys + the offline-start account snapshot (os_data)
@@ -553,10 +603,20 @@ int main(int argc, char** argv) {
     // Answers to the game's slow database queries, kept across screens and runs (m72_patches.py,
     // section 10). One folder per copy of the game's database, so a different APK starts afresh.
     if (const apk::Entry* db = apk::assets().find("GKDB_offline.android.mvgl")) {
+        // ("sql2": the second cache format - answers come back in the game's own row and column order.)
         char id[64];
-        std::snprintf(id, sizeof id, "sql_%llx_%llx_%llx", (unsigned long long)db->size,
+        std::snprintf(id, sizeof id, "sql2_%llx_%llx_%llx", (unsigned long long)db->size,
                       (unsigned long long)db->comp_size, (unsigned long long)db->data_offset);
         v.mount_direct("/m72cache", home + "/cache/" + id);
+        // Query caches of an older format or of another copy of the database are of no use any more.
+        std::error_code ec;
+        for (const auto& de : fs::directory_iterator(from_utf8(home + "/cache"), ec)) {
+            const std::string name = to_utf8(de.path().filename());
+            if (name.rfind("sql", 0) != 0 || name == id || !de.is_directory(ec)) continue;
+            std::error_code rm;
+            fs::remove_all(de.path(), rm);
+            LOG_I("removed the outdated query cache %s", name.c_str());
+        }
     }
     // Reads ahead what earlier runs read of the game files (in the background) and notes this run's.
     prefetch::start(home + "/cache/prefetch.txt");
@@ -566,8 +626,8 @@ int main(int argc, char** argv) {
     java::install(ai);
     // The game is portrait 720x1280 (its design size); its own UI scales with the screen it is given
     // (DisplayInfo: screen / design size). Fixed scales are set here; "match" is resolved once the
-    // window exists (app::run), and so is widescreen (the game takes the window's shape).
-    if (boot.window && boot.display.render_scale > 0 && !boot.display.widescreen) {
+    // window exists (app::run), and so are the tablet and widescreen shapes.
+    if (boot.window && boot.display.render_scale > 0 && boot.display.screen == app::Screen::Phone) {
         const float k = boot.display.render_scale;
         const int rw = static_cast<int>(720 * k + 0.5f) & ~1, rh = static_cast<int>(1280 * k + 0.5f) & ~1;
         ndk::set_screen_size(rw, rh);
@@ -599,9 +659,16 @@ int main(int argc, char** argv) {
     if (interactive) lu::close();
     if (code == 0 && opt.stage == "boot") code = app::run(runtime, boot);
     else runtime.print_stats();
+    // The game's threads are still running: a save that is being written this instant gets to finish.
+    for (int i = 0; i < 200 && vfs::instance().saving(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     prefetch::save();
+    // Settings > Saves chose another save slot (already recorded as the one in use): start again.
+    const bool restart = interactive && code == 0 && ui::settings_menu::restart_requested();
+    if (restart) LOG_I("restarting into the chosen save slot");
     log_close();
     std::fflush(nullptr);
+    if (restart && !platform::relaunch(restart_args(args)))
+        window::message_box("Megido 72", "The game could not restart by itself. Please start it again.", {"OK"}, true);
     // Game threads are still running inside the JIT; leave without running their destructors.
     std::_Exit(code);
 }

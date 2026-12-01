@@ -15,13 +15,15 @@ namespace m72 {
 
 using gaddr = std::uint64_t;
 
-// ---- guest memory map (same layout as the Python explorer) ------------------------------------
+// ---- guest memory map (the Python explorer's layout, except the bigger malloc arena) ------------
+// The malloc arena is address space only: pages are committed as the game uses them. It used to be
+// 2 GiB at 0x100000000, which the game's text buffers at 3x render scale could run out of (end credits).
 inline constexpr gaddr kPage = 0x1000;
 inline constexpr gaddr kThunkBase = 0x0F000000, kThunkSize = 0x00020000;   // 8 bytes per thunk
 inline constexpr gaddr kDataBase = 0x0F100000, kDataSize = 0x00100000;     // imported data objects
 inline constexpr gaddr kLibBase = 0x10000000;                               // guest .so images
-inline constexpr gaddr kHeapBase = 0x100000000, kHeapSize = 0x80000000;    // malloc arena (2 GiB)
 inline constexpr gaddr kMmapBase = 0x180000000, kMmapSize = 0x80000000;    // mmap, stacks, TLS, asset buffers
+inline constexpr gaddr kHeapBase = 0x200000000, kHeapSize = 0x400000000;   // malloc arena (16 GiB)
 
 constexpr gaddr align_up(gaddr v, gaddr a = kPage) { return (v + a - 1) & ~(a - 1); }
 constexpr gaddr align_down(gaddr v, gaddr a = kPage) { return v & ~(a - 1); }

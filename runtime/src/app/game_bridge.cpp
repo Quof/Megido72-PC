@@ -82,7 +82,8 @@ void write_options(const Settings& s) {
                                                "\nhard_mode=" + (s.hard_mode ? "1" : "0") +
                                                "\nevent_order=" + (s.story_event_order ? "1" : "0") +
                                                "\nstory_mode=" + (s.story_mode ? "1" : "0") +
-                                               "\nfree_sopia_shop=" + (s.free_sopia_shop ? "1" : "0") + "\n");
+                                               "\nfree_sopia_shop=" + (s.free_sopia_shop ? "1" : "0") +
+                                               "\nno_gacha_popups=" + (s.no_gacha_popups ? "1" : "0") + "\n");
 }
 
 int send(const std::string& command) {
@@ -102,6 +103,11 @@ std::string result(int seq) {
     return value(t, "text");
 }
 
+bool max_all() {
+    std::lock_guard lk(g_mu);
+    return !g_dir.empty() && value(read_text(g_dir + "/m72_max_levels.txt"), "all") == "1";
+}
+
 std::vector<Unit> units() {
     std::string text;
     {
@@ -117,7 +123,8 @@ std::vector<Unit> units() {
         p = e + 1;
         Unit u;
         char name[512] = {};
-        if (std::sscanf(line.c_str(), "%d\t%d\t%d\t%511[^\n]", &u.id, &u.level, &u.max_level, name) >= 3) {
+        if (std::sscanf(line.c_str(), "%d\t%d\t%d\t%d\t%d\t%511[^\n]", &u.id, &u.level, &u.max_level, &u.switches, &u.own_level,
+                        name) >= 5) {   // (a list in an older build's format is skipped; the game rewrites it)
             u.name = name;
             out.push_back(u);
         }

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "platform/platform.h"
@@ -23,6 +24,7 @@ struct FileObj {
     virtual std::int64_t seek(std::int64_t off, int whence) { return -1; }
     virtual std::int64_t tell() { return seek(0, 1); }
     virtual bool flush() { return true; }
+    virtual bool error() const { return false; }   // a write did not reach the disk (ferror)
     virtual bool truncate(std::uint64_t) { return false; }
     std::string host_path;      // for fstat / readlink
     std::string guest_path;
@@ -30,11 +32,14 @@ struct FileObj {
 
 struct HostFile final : FileObj {
     std::FILE* f = nullptr;
-    ~HostFile() override { if (f) std::fclose(f); }
+    bool for_write = false;
+    bool failed = false;        // a write, flush or close did not reach the disk (full disk, ...)
+    ~HostFile() override;       // closes; a failed write is reported to the Vfs (see note_write_failed)
     std::int64_t read(void* buf, std::size_t n) override;
     std::int64_t write(const void* buf, std::size_t n) override;
     std::int64_t seek(std::int64_t off, int whence) override;
-    bool flush() override { return std::fflush(f) == 0; }
+    bool flush() override;
+    bool error() const override { return failed; }
     bool truncate(std::uint64_t n) override;
 };
 
@@ -123,6 +128,22 @@ public:
     platform::StatInfo stat_host(const std::string& host_path);
     // Something in the save area was created, removed or renamed: path lookups are made afresh.
     void changed();
+    // How many files the process may hold open (platform::raise_open_file_limit): the kept-open
+    // originals stay well below it; the ones no guest file is using are closed first.
+    void set_open_file_limit(int n);
+
+    // A file whose writes did not all reach the disk is remembered until it is written again: the
+    // game's "remove the old save, rename the new one over it" is then refused, so the old save stays.
+    void note_write_failed(const std::string& host_path);
+    bool write_failed(const std::string& host_path);
+    void clear_write_failed(const std::string& host_path);
+    // The game saves a key by writing "<key>.tmp", removing <key> and renaming the .tmp over it. From
+    // the .tmp being opened until that rename, the save is "in progress": the removal is left to the
+    // rename (which replaces the old file in one step), and quitting waits for it (saving()).
+    void save_started(const std::string& tmp_host_path);
+    void save_ended(const std::string& tmp_host_path);
+    bool save_in_progress(const std::string& tmp_host_path);
+    bool saving();
 
 private:
     struct Mount { std::string prefix, host; bool direct = false; };
@@ -135,6 +156,9 @@ private:
     std::unordered_map<std::string, std::pair<std::uint64_t, std::string>> lookups_;   // guest -> (gen, host)
     std::unordered_map<std::string, platform::StatInfo> original_stats_;
     std::unordered_map<std::string, std::shared_ptr<SharedHandle>> handles_;
+    std::size_t handle_cap_ = 256;   // until set_open_file_limit: safe under the smallest default (512)
+    std::mutex save_mu_;
+    std::unordered_set<std::string> failed_writes_, saves_in_progress_;
 
 public:
     bool hidden(const std::string& original_path) const;

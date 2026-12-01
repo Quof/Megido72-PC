@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -190,6 +191,10 @@ void attach_guest_thread(const char* name, std::uint64_t stack_size) {
     t.stack_lo = r.mem.mmap().alloc(stack_size + 0x1000, 0x1000);
     t.stack_hi = t.stack_lo + stack_size + 0x1000;
     t.tls = r.mem.mmap().alloc(0x1000, 0x1000);
+    if (!t.stack_lo || !t.tls) {
+        LOG_E("no guest memory left for the stack of thread %s", name);
+        std::abort();
+    }
     std::memset(r.mem.ptr(t.tls), 0, 0x1000);
     r.mem.w64(t.tls + 0x08, t.tid);                         // TLS_SLOT_THREAD_ID (opaque)
     r.mem.w64(t.tls + 0x28, 0x5AFE5AFE12345678ull);         // TLS_SLOT_STACK_GUARD
@@ -199,6 +204,12 @@ void detach_guest_thread() {
     ThreadCtx& t = this_thread();
     t.cpus.clear();
     t.depth = -1;
+    // The thread's guest code is over: its stack and TLS block go back to the arena (the game starts
+    // a short-lived thread for many small jobs, e.g. one per sound it unloads).
+    Runtime& r = rt();
+    if (t.stack_lo) r.mem.mmap().free(t.stack_lo);
+    if (t.tls) r.mem.mmap().free(t.tls);
+    t.stack_lo = t.stack_hi = t.tls = 0;
 }
 
 std::uint64_t guest_call(gaddr fn, std::initializer_list<std::uint64_t> args, std::initializer_list<double> fargs) {

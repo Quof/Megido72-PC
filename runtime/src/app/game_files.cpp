@@ -33,6 +33,13 @@ bool is_file(const fs::path& p) {
     std::error_code ec;
     return fs::is_regular_file(p, ec);
 }
+// The canonical form of a path; the path as given where the drive cannot resolve it (some RAM disks
+// and virtual drives) - never an exception.
+fs::path canonical_or_same(const fs::path& p) {
+    std::error_code ec;
+    const fs::path c = fs::weakly_canonical(p, ec);
+    return ec || c.empty() ? p : c;
+}
 
 // What an APK holds (by content, not by name).
 enum : unsigned { kApk = 1, kBase = 2, kLib = 4, kPack = 8, kSplits = 16 };
@@ -222,7 +229,7 @@ std::string check_data(const std::string& path, std::string* files) {
                               d / "data" / "com.dena.a12021245" / "files"}) {
         int n = 0;
         if (files_dir(c, &n)) {
-            if (files) *files = U(fs::weakly_canonical(c));
+            if (files) *files = U(canonical_or_same(c));
             if (n < 1000) LOG_W("game data folder %s has only %d data files (a complete copy has about 2,000)", U(c).c_str(), n);
             return "";
         }
@@ -383,7 +390,7 @@ std::string check_save(const std::string& path, std::string* files) {
     for (const fs::path& c : {d, d / "files", d / "com.dena.a12021245" / "files", d / "Android" / "data" / "com.dena.a12021245" / "files",
                               d / "data" / "com.dena.a12021245" / "files"}) {
         if (is_file(c / "_xxx_user_data")) {
-            if (files) *files = U(fs::weakly_canonical(c));
+            if (files) *files = U(canonical_or_same(c));
             return "";
         }
     }

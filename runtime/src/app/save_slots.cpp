@@ -23,6 +23,8 @@ std::int64_t now() { return static_cast<std::int64_t>(std::time(nullptr)); }
 std::atomic<unsigned> g_generation{0};
 // The save area's copy of the game data folder (guest /storage/emulated/0/Android/data/<pkg>/files).
 const char kFilesArea[] = "storage_emulated_0_Android_data_com.dena.a12021245_files";
+// In the saves folder: the id of the slot the program starts in.
+const char kCurrentFile[] = "current.txt";
 
 std::string read_text(const fs::path& p) {
     std::string s;
@@ -63,10 +65,22 @@ void save_meta(const Slot& s) {
     const std::string text = "# m72host save slot\nlabel = " + s.label + "\nkind = " + (s.imported ? "imported" : "new") +
                              (s.own_copy ? "\ncopy = 1" : "") + "\ncreated = " + std::to_string(s.created) +
                              "\nlast_played = " + std::to_string(s.last_played) + "\n";
-    if (std::FILE* f = platform::fopen_utf8(U(P(s.dir) / "slot.ini"), "wb")) {
-        std::fwrite(text.data(), 1, text.size(), f);
-        std::fclose(f);
+    // in one step: a crash or a full disk never leaves an empty slot.ini (the slot would not be listed)
+    if (!platform::write_file_atomic(U(P(s.dir) / "slot.ini"), text)) LOG_W("save slots: could not write %s/slot.ini", s.dir.c_str());
+}
+
+// Slot folder names are never used twice: a deleted slot sits in the Recycle Bin under its folder
+// name, and restoring it must not land inside a newer slot. The highest number given so far is kept
+// in a small file next to the slots.
+const char kCounterFile[] = "slot_counter.txt";
+int next_slot_number(const fs::path& root) {
+    int n = static_cast<int>(num(read_text(root / kCounterFile)));
+    std::error_code ec;
+    for (const auto& de : fs::directory_iterator(root, ec)) {
+        const std::string name = U(de.path().filename());
+        if (name.rfind("slot", 0) == 0 && de.is_directory(ec)) n = std::max(n, static_cast<int>(num(name.substr(4))));
     }
+    return n + 1;
 }
 
 // The game patch writes the player's name and rank here (guest /data/user/0/<pkg>/files/m72_slot.txt).
@@ -134,8 +148,9 @@ Slot create(const std::string& root_s, bool imported, const std::string& label) 
     const fs::path root = P(root_s);
     std::error_code ec;
     fs::create_directories(root, ec);
-    int n = 1;
-    while (fs::exists(root / ("slot" + std::to_string(n)), ec)) ++n;
+    int n = next_slot_number(root);
+    while (fs::exists(root / ("slot" + std::to_string(n)), ec) || ec) ++n;   // (an unreadable name counts as taken)
+    platform::write_file_atomic(U(root / kCounterFile), std::to_string(n) + "\n");
     Slot s;
     s.id = "slot" + std::to_string(n);
     s.dir = U(root / s.id);
@@ -180,6 +195,21 @@ std::string import_save(const std::string& root_s, const std::string& files_dir,
     LOG_I("save slots: imported %zu save files from %s into %s \"%s\"", files.size(), files_dir.c_str(), s.id.c_str(), s.label.c_str());
     if (out) *out = s;
     return "";
+}
+
+std::string current(const std::string& root) {
+    std::string id = read_text(P(root) / kCurrentFile);
+    while (!id.empty() && (id.back() == '\n' || id.back() == '\r' || id.back() == ' ')) id.pop_back();
+    return id;
+}
+
+void set_current(const std::string& root, const std::string& id) {
+    if (current(root) == id) return;
+    if (platform::write_file_atomic(U(P(root) / kCurrentFile), id + "\n")) {
+        LOG_I("save slots: %s is now the save in use", id.c_str());
+    } else {
+        LOG_W("save slots: could not record %s as the save in use", id.c_str());
+    }
 }
 
 unsigned generation() { return g_generation.load(); }

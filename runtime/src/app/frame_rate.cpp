@@ -87,7 +87,22 @@ void pace() {
         g_vsync = want;
         g_next = 0;
     }
-    if (t <= 60) return;   // the engine paces 30/60 itself (now with precise sleeps); 0 = vsync
+    if (t == 0) {
+        // Vsync paces these frames. Where it does not hold the swap back (switched off in the graphics
+        // driver, a minimised window, a refused swap interval) the game loop would run flat out: never
+        // more than a quarter above the display's rate. (Up to 60 Hz the engine's own limiter does it.)
+        const int hz = g_refresh.load();
+        if (hz <= 60) return;
+        const std::int64_t shortest = 1000000000ll * 4 / (5ll * hz);
+        std::int64_t now = platform::now_ns();
+        if (g_next && now < g_next) {
+            platform::sleep_ns(g_next - now);
+            now = g_next;
+        }
+        g_next = now + shortest;
+        return;
+    }
+    if (t <= 60) return;   // the engine paces 30/60 itself (now with precise sleeps)
     const std::int64_t period = 1000000000 / t;
     std::int64_t now = platform::now_ns();
     if (g_next && now < g_next) {

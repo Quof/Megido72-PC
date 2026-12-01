@@ -35,7 +35,8 @@ STARTING
    - "Optionally, you can import save data from your phone."  -> choose the files folder from
      your phone to continue your phone's save, or Skip to start a new game.
    The first start unpacks the XAPK once (about 950 MB, a few seconds).
-5. Later starts show the launcher: Start new save / Select existing save.
+5. Later starts go straight into your save. To start another save or change between saves, use
+   Settings (F1) > Saves in the game.
 
 
 CONTROLS
@@ -56,20 +57,25 @@ Gameplay:  No Random Gacha (on by default): one summon banner with a free 10-pul
            Event order (Original by default): "Story order" lists the permanent events in the
            main story's timeline, and each one opens once you clear the main-story chapter it
            comes after. Events you have already started stay open.
-           Widescreen (test mode, off by default, applies at the next start): the game fills the
-           whole window. 3D scenes show more; menus stay in a slightly wider column in the middle;
-           backgrounds fade into black at their sides. Some screens may look odd.
-Graphics:  window size, fullscreen, render resolution (default 3x), anti-aliasing (default 4x),
-           frame rate (default 60), background.
+           No Gacha Popups (off by default): no red "check this" badges on buttons and no
+           first-time tutorial popups (Options > tutorials in the game still shows them).
+Graphics:  window size, fullscreen, screen shape, render resolution (default 3x), anti-aliasing
+           (default 4x), frame rate (default 60), background.
+           Screen shape (applies at the next start): Tablet (default; 3:4, the game's own tablet
+           layout), Phone (the original 720x1280), or Widescreen (a beta feature NOT present in the
+           original game: the game fills the whole window, with graphical glitches).
 Sound:     master volume (the game's own BGM / voice levels are in its Options menu).
-Saves:     import save data from your phone at any time (it becomes a new save slot).
+Saves:     your save slots: click another slot to change to it, "Start a new save..." for a new
+           game in a new slot, or a slot's Delete button. Changing the save restarts the game into
+           it, and the game keeps starting in that save from then on.
+           Import save data from your phone at any time (it becomes a new save slot).
 Cheats:    Infinite ST (on by default), max all unit levels, max a unit's level.
            ソピア shop: Free (off by default): buy anything in the ソピア交換所 without spending
            ソピア (prices are still shown; the shop shows 99999 ソピア while this is on).
-           Enable Story Mode (Skips Gameplay) (off by default): the game's story reader instead of
-           the game - every main-story chapter unlocked, no battles. Your save is not changed;
-           turn it off to go back to the game. While it is off, the quest map's story list only
-           has the story you have played.
+           Enable Story Mode (Skips Gameplay) (off by default): read the whole main story ahead.
+           The quest map's story list (ストーリーを読む) has every main-story chapter unlocked; the
+           game itself plays as usual and your save is not changed. While it is off, that list
+           only has the story you have played.
 
 
 IN THE GAME
@@ -89,7 +95,9 @@ WHERE THINGS ARE SAVED
 Everything stays in this folder: settings.ini, saves\ (one folder per save slot), cache\ (the
 unpacked APKs) and m72host.log. If the folder is read-only, they go to %APPDATA%\Megido72.
 To choose different game files, delete the game_package / game_data lines in settings.ini.
-Deleting a save in the launcher moves it to the Recycle Bin.
+Deleting a save (Settings > Saves) moves it to the Recycle Bin.
+If the save in use does not load, start "Megido72.exe --launcher" to choose a save before the game
+loads.
 
 
 IF SOMETHING GOES WRONG

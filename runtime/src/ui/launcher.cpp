@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "hle/egl_gles.h"
 #include "hle/java_android.h"
+#include "platform/platform.h"
 #include "platform/window.h"
 #include "ui/settings_menu.h"
 
@@ -471,7 +472,10 @@ int ask(const Dialog& d) {
         publish(c);
         dirty = false;
     };
+    // (not at once: the second click of a double-click on what opened the dialog must not answer it)
+    const std::int64_t opened = platform::now_ns();
     auto tap = [&](float x, float y) {
+        if (platform::now_ns() - opened < 450'000'000) return;
         const int i = hit_at(hits, x, y);
         if (i >= 0) chosen = hits[static_cast<std::size_t>(i)].act;
     };

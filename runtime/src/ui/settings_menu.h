@@ -1,7 +1,8 @@
 #pragma once
 // The window's Settings menu: a three-line button in the frame's top-right corner (or F1) opens a
-// panel with pages - Gameplay, Graphics, Sound, Controls, Saves (import save data from a phone),
-// Cheats. Changes apply at once and are saved to settings.ini.
+// panel with pages - Gameplay, Graphics, Sound, Controls, Saves (the save slots: change slot, new
+// save, delete, import save data from a phone), Cheats. Changes apply at once and are saved to
+// settings.ini.
 #include <string>
 
 #include "app/settings.h"
@@ -34,5 +35,11 @@ void remember_game_files(const std::string& package, const std::string& data);
 // Enables "Import save data" on the Saves page: new slots go to saves_root; the folder picker starts
 // in pick_start.
 void set_saves(const std::string& saves_root, const std::string& pick_start);
+// The save slot this run plays (marked on the Saves page; "" = a test profile, no slot). While the
+// game runs, the Saves page lists the slots: choosing another one, or "Start a new save", records it
+// as the save in use (app::slots::set_current) and asks for a restart of the program into it.
+void set_playing_slot(const std::string& id);
+// True once the player chose another save slot: the caller closes the game and starts the program again.
+bool restart_requested();
 
 }  // namespace m72::ui::settings_menu

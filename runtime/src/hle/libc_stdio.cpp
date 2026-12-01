@@ -93,9 +93,11 @@ HLE_FN(fclose) {
         fd = it->second.fd;
         g_streams.erase(it);
     }
+    bool ok = true;   // like fclose: EOF when what was written did not reach the disk
+    if (auto f = fds().get(fd)) ok = f->flush();
     fds().close(fd);
     c.mem.heap().free(c.x(0));
-    c.ret(0);
+    c.ret(ok ? 0 : kEOF);
 }
 HLE_FN(fread) {
     Stream* s = nullptr;
@@ -173,8 +175,9 @@ HLE_FN(rewind) {
     }
 }
 HLE_FN(fflush) {
-    if (auto f = file_of(c.x(0))) f->flush();
-    c.ret(0);
+    bool ok = true;
+    if (auto f = file_of(c.x(0))) ok = f->flush();
+    c.ret(ok ? 0 : kEOF);
 }
 HLE_FN(feof) {
     Stream* s = nullptr;
@@ -188,7 +191,10 @@ HLE_FN(feof) {
     }
     c.ret(s->eof && s->pushback < 0 ? 1 : 0);
 }
-HLE_FN(ferror) { c.ret(0); }
+HLE_FN(ferror) {
+    auto f = file_of(c.x(0));
+    c.ret(f && f->error() ? 1 : 0);
+}
 HLE_FN(clearerr) {
     Stream* s = nullptr;
     if (file_of(c.x(0), &s)) s->eof = false;

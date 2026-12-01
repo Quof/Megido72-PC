@@ -313,8 +313,15 @@ HLE_FN(AndroidBitmap_lockPixels) {
     c.mem.w64(c.x(2), b->locked);
     c.ret(0);
 }
+// The pixel pointer is only valid while locked, so the guest copy goes back to the heap here. libgk's
+// three callers (TextRenderer2::Char2Bitmap, TextRenderer::DrawLine x2) copy the pixels out between
+// lock and unlock; keeping every copy filled the 2 GiB guest heap over a long session.
 HLE_FN(AndroidBitmap_unlockPixels) {
     auto* b = bitmap_of(c.x(1));
-    if (b && b->locked) c.mem.copy_out(b->pixels.data(), b->locked, b->pixels.size());
+    if (b && b->locked) {
+        c.mem.copy_out(b->pixels.data(), b->locked, b->pixels.size());
+        c.mem.heap().free(b->locked);
+        b->locked = 0;
+    }
     c.ret(0);
 }

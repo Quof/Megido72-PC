@@ -3,9 +3,11 @@
 #include "hle/prefetch.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 #include "core/cpu.h"
 #include "core/hle.h"
@@ -13,6 +15,7 @@
 #include "core/perf.h"
 #include "core/runtime.h"
 #include "platform/platform.h"
+#include "ui/toast.h"
 
 namespace fs = std::filesystem;
 
@@ -41,7 +44,20 @@ std::int64_t HostFile::read(void* buf, std::size_t n) {
     perf::counters().bytes += got;
     return got;
 }
-std::int64_t HostFile::write(const void* buf, std::size_t n) { return static_cast<std::int64_t>(std::fwrite(buf, 1, n, f)); }
+std::int64_t HostFile::write(const void* buf, std::size_t n) {
+    const std::size_t put = std::fwrite(buf, 1, n, f);
+    if (put < n && for_write) failed = true;
+    return static_cast<std::int64_t>(put);
+}
+bool HostFile::flush() {
+    if (std::fflush(f) != 0 && for_write) failed = true;
+    return !failed;
+}
+HostFile::~HostFile() {
+    if (!f) return;
+    if (std::fclose(f) != 0 && for_write) failed = true;
+    if (failed) instance().note_write_failed(host_path);
+}
 std::int64_t HostFile::seek(std::int64_t off, int whence) {
 #ifdef _WIN32
     if (_fseeki64(f, off, whence) != 0) return -1;
@@ -213,7 +229,15 @@ std::string Vfs::resolve(const std::string& guest_in, bool for_write) {
                 fs::create_directories(P(sb).parent_path(), ec);
                 if (!ro.empty() && !fs::exists(P(sb))) {
                     auto st = stat_host(ro);
-                    if (st.exists && !st.is_dir) fs::copy_file(P(ro), P(sb), ec);
+                    if (st.exists && !st.is_dir) {   // copied under another name first: never half a file here
+                        const fs::path part = P(sb + ".m72copy");
+                        fs::copy_file(P(ro), part, fs::copy_options::overwrite_existing, ec);
+                        if (!ec) fs::rename(part, P(sb), ec);
+                        if (ec) {
+                            LOG_E("vfs: could not copy %s into the save folder: %s", ro.c_str(), ec.message().c_str());
+                            fs::remove(part, ec);
+                        }
+                    }
                 }
                 changed();
                 return sb;
@@ -252,8 +276,68 @@ std::shared_ptr<SharedHandle> Vfs::keep_open(const std::string& host, bool read_
     auto h = std::make_shared<SharedHandle>();
     h->f = f;
     h->size = static_cast<std::int64_t>(st.size);
+    std::vector<std::shared_ptr<SharedHandle>> closing;   // closed after the lock is dropped
     std::lock_guard lk(cache_mu_);
+    if (handles_.size() >= handle_cap_) {
+        // Too many for this system: close the ones no guest file is reading (they reopen on demand).
+        const std::size_t target = handle_cap_ - handle_cap_ / 8;
+        for (auto it = handles_.begin(); it != handles_.end() && handles_.size() > target;) {
+            if (it->second.use_count() == 1) {
+                closing.push_back(std::move(it->second));
+                it = handles_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     return handles_.emplace(host, std::move(h)).first->second;   // or the one another thread opened
+}
+
+void Vfs::set_open_file_limit(int n) {
+    // Room is left for the save files, the cache, the log, what the window system opens, ...
+    std::lock_guard lk(cache_mu_);
+    handle_cap_ = static_cast<std::size_t>(std::max(64, n - std::max(128, n / 8)));
+    LOG_I("vfs: up to %d files may be open; %zu of the game's archives are kept open at a time", n, handle_cap_);
+}
+
+void Vfs::note_write_failed(const std::string& host_path) {
+    static std::mutex toast_mu;
+    static std::chrono::steady_clock::time_point last_toast;
+    {
+        std::lock_guard lk(save_mu_);
+        failed_writes_.insert(host_path);
+    }
+    LOG_E("vfs: writing %s failed (is the disk full?)", host_path.c_str());
+    if (host_path.rfind(save_root_, 0) != 0) return;   // (the runtime's own cache: not the player's concern)
+    std::lock_guard lk(toast_mu);
+    const auto now = std::chrono::steady_clock::now();
+    if (last_toast != std::chrono::steady_clock::time_point{} && now - last_toast < std::chrono::seconds(30)) return;
+    last_toast = now;
+    ui::toast::show("Saving failed: the save could not be written. Is the disk full?", 8);
+}
+bool Vfs::write_failed(const std::string& host_path) {
+    std::lock_guard lk(save_mu_);
+    return failed_writes_.count(host_path) != 0;
+}
+void Vfs::clear_write_failed(const std::string& host_path) {
+    std::lock_guard lk(save_mu_);
+    failed_writes_.erase(host_path);
+}
+void Vfs::save_started(const std::string& tmp) {
+    std::lock_guard lk(save_mu_);
+    saves_in_progress_.insert(tmp);
+}
+void Vfs::save_ended(const std::string& tmp) {
+    std::lock_guard lk(save_mu_);
+    saves_in_progress_.erase(tmp);
+}
+bool Vfs::save_in_progress(const std::string& tmp) {
+    std::lock_guard lk(save_mu_);
+    return saves_in_progress_.count(tmp) != 0;
+}
+bool Vfs::saving() {
+    std::lock_guard lk(save_mu_);
+    return !saves_in_progress_.empty();
 }
 
 platform::StatInfo Vfs::stat_host(const std::string& host_path) {
@@ -351,13 +435,20 @@ std::shared_ptr<FileObj> Vfs::open(const std::string& guest_path, const std::str
     if (!f) {
         if (err) *err = 2;
         if (!quiet) LOG_T("open %s (%s) -> ENOENT", guest_path.c_str(), mode.c_str());
+        if (m[0] == 'w' || m[0] == 'a') LOG_E("vfs: %s could not be opened for writing", host.c_str());
         return nullptr;
     }
     auto hf = std::make_shared<HostFile>();
     hf->f = f;
+    hf->for_write = write;
     hf->host_path = host;
     hf->guest_path = guest_path;
-    if (write) changed();   // the file may be new
+    if (write) {
+        clear_write_failed(host);
+        // the game's saves: "<key>.tmp", then remove(<key>) and rename (see save_started in vfs.h)
+        if (host.size() > 4 && host.compare(host.size() - 4, 4, ".tmp") == 0 && host.rfind(save_root_, 0) == 0) save_started(host);
+        changed();   // the file may be new
+    }
     if (!quiet) LOG_T("open %s (%s) -> %s", guest_path.c_str(), mode.c_str(), host.c_str());
     return hf;
 }
@@ -532,8 +623,13 @@ static void do_remove(CallCtx& c) {
     const std::string guest(c.str(0));
     const std::string host = vfs::instance().resolve(guest, false);
     if (vfs::instance().in_save_area(host)) {
+        // A save in progress (its "<key>.tmp" is written): the old file is replaced by the rename that
+        // follows, in one step, so the save is never missing in between - and stays if that fails.
+        if (vfs::instance().save_in_progress(host + ".tmp")) return c.ret(0);
         std::error_code ec;
         fs::remove(P(host), ec);
+        vfs::instance().save_ended(host);   // (a .tmp that is removed instead of renamed)
+        vfs::instance().clear_write_failed(host);
         vfs::instance().changed();
     } else {
         LOG_I("remove(%s): original file left untouched (read-only)", guest.c_str());
@@ -544,14 +640,42 @@ HLE_FN(unlink) { do_remove(c); }
 HLE_FN(remove) { do_remove(c); }
 HLE_FN(rmdir) { do_remove(c); }
 HLE_FN(rename) {
-    const std::string a = vfs::instance().resolve(std::string(c.str(0)), true), b = vfs::instance().resolve(std::string(c.str(1)), true);
+    auto& v = vfs::instance();
+    const std::string a = v.resolve(std::string(c.str(0)), true), b = v.resolve(std::string(c.str(1)), true);
     std::error_code ec;
-    fs::rename(P(a), P(b), ec);
+    if (v.write_failed(a)) {   // e.g. the disk filled up: the old file is worth more than half a new one
+        LOG_E("rename(%s): refused, it was not written completely; %s stays as it was", a.c_str(), b.c_str());
+        fs::remove(P(a), ec);
+        v.clear_write_failed(a);
+        v.save_ended(a);
+        v.changed();
+        return c.ret_err(5);   // EIO
+    }
+    if (!platform::stat_utf8(a).exists) {
+        v.save_ended(a);
+        return c.ret_err(kENOENT);
+    }
+    // Replaces b in one step. Another program may hold either file for a moment (virus scanner, sync).
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        fs::rename(P(a), P(b), ec);
+        if (!ec) break;
+    }
     if (ec) {
+        const std::string why = ec.message();
         fs::copy_file(P(a), P(b), fs::copy_options::overwrite_existing, ec);
+        if (ec) {   // both files stay as they are
+            LOG_E("rename(%s -> %s) failed: %s", a.c_str(), b.c_str(), why.c_str());
+            v.note_write_failed(b);
+            v.clear_write_failed(b);
+            v.save_ended(a);
+            v.changed();
+            return c.ret_err(13);   // EACCES
+        }
         fs::remove(P(a), ec);
     }
-    vfs::instance().changed();
+    v.save_ended(a);
+    v.changed();
     c.ret(0);
 }
 HLE_FN(chmod) { c.ret(0); }
@@ -639,6 +763,11 @@ HLE_FN(readdir) {
 }
 HLE_FN(closedir) {
     std::lock_guard lk(g_dirs_mu);
-    g_dirs.erase(c.x(0));
+    auto it = g_dirs.find(c.x(0));
+    if (it != g_dirs.end()) {
+        c.mem.heap().free(it->second.dirent);
+        c.mem.heap().free(c.x(0));
+        g_dirs.erase(it);
+    }
     c.ret(0);
 }

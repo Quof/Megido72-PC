@@ -1,8 +1,10 @@
 #pragma once
-// The program's own screens in the game window, before the game starts: the launcher (start a new
-// save, or select an existing save slot: play / delete), first-start setup questions and messages
-// (ask), and the progress screen while the game files are prepared. Drawn in the launcher's look with
-// the program's UI font. Main thread only; the game's runtime is not running yet (gles::present_host).
+// The program's own screens in the game window, before the game starts: first-start setup questions
+// and messages (ask), the progress screen while the game files are prepared, and the save launcher
+// (start a new save, or select an existing save slot: play / delete). The program normally starts
+// straight into the save in use and slots are changed in Settings > Saves; the launcher only shows
+// with --launcher (e.g. when that save does not load). Drawn in the launcher's look with the
+// program's UI font. Main thread only; the game's runtime is not running yet (gles::present_host).
 #include <string>
 #include <utility>
 #include <vector>

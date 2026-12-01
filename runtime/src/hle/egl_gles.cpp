@@ -167,9 +167,23 @@ bool real() {
     if (g_real && t_current) return true;
     if (g_real) {
         static std::atomic<int> warned{0};
-        if (warned++ < 3) LOG_W("GL call on thread %s without the GL context", this_thread().name.c_str());
+        if (warned++ < 12) {
+            // which call: the game code it returns to (the import stub's return address)
+            ThreadCtx& t = this_thread();
+            std::string from = "?";
+            if (t.depth >= 0 && static_cast<std::size_t>(t.depth) < t.cpus.size())
+                from = rt().sym(t.cpus[static_cast<std::size_t>(t.depth)]->jit().GetRegister(30));
+            LOG_W("GL call on thread %s without the GL context (from %s): ignored, as on Android", t.name.c_str(), from.c_str());
+        }
     }
     return false;
+}
+// A windowed run, and the calling thread does not hold the GL context: the call does nothing (as
+// Android's GLES does) - in particular it must not touch the bindings tracked for the render thread.
+bool off_thread() {
+    if (!g_real || t_current) return false;
+    real();   // (the warning)
+    return true;
 }
 const void* hp(CallCtx& c, gaddr g) { return g ? c.mem.ptr(g) : nullptr; }
 GLboolean b8(std::uint64_t v) { return static_cast<GLboolean>(v & 0xFF); }
@@ -234,6 +248,8 @@ struct GameFbo {
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
     int samples = 0, w = 0, h = 0;
     bool dirty = false;
+    int bad_samples = 0, bad_w = 0, bad_h = 0;   // the twin that could not be made (not tried again)
+    GLenum bad_fmt = 0;
 };
 std::unordered_map<GLuint, GameFbo> g_fbos;             // key: the game's framebuffer id (0 = screen)
 GLuint g_game_fbo = 0;                                   // the game's current framebuffer binding
@@ -291,6 +307,7 @@ GLuint twin_for(GLuint fb) {
         return 0;
     }
     if (f.ms_fbo && f.samples == want && f.w == w && f.h == h) return f.ms_fbo;
+    if (f.bad_samples == want && f.bad_w == w && f.bad_h == h && f.bad_fmt == cfmt) return 0;   // failed before
     drop_twin(f);
     GLint prev_rb = 0;
     gl.GetIntegerv(0x8CA7 /*RENDERBUFFER_BINDING*/, &prev_rb);
@@ -310,6 +327,10 @@ GLuint twin_for(GLuint fb) {
     if (st != 0x8CD5) {
         LOG_W("MSAA %dx for framebuffer %u (%dx%d) not possible (status %#x); drawing without", want, fb, w, h, st);
         drop_twin(f);
+        f.bad_samples = want;
+        f.bad_w = w;
+        f.bad_h = h;
+        f.bad_fmt = cfmt;
         while (gl.GetError() != 0) {}
         return 0;
     }
@@ -1487,6 +1508,7 @@ HLE_FN(glTexParameteri) { if (real()) gl.TexParameteri(static_cast<GLenum>(c.x(0
 HLE_FN(glViewport) { if (real()) gl.Viewport(c.i32(0), c.i32(1), c.i32(2), c.i32(3)); }
 HLE_FN(glScissor) { if (real()) gl.Scissor(c.i32(0), c.i32(1), c.i32(2), c.i32(3)); }
 HLE_FN(glClear) {
+    if (off_thread()) return;
     const auto mask = static_cast<GLbitfield>(c.x(0));
     // widescreen: the first full-size game target cleared with colour + depth is the 3D scene
     bool scene = false;
@@ -1524,6 +1546,7 @@ HLE_FN(glVertexAttribPointer) {
     gl.VertexAttribPointer(static_cast<GLuint>(c.x(0)), c.i32(1), static_cast<GLenum>(c.x(2)), b8(c.x(3)), c.i32(4), p);
 }
 HLE_FN(glBindBuffer) {
+    if (off_thread()) return;
     const auto target = static_cast<GLenum>(c.x(0));
     const auto buf = static_cast<GLuint>(c.x(1));
     if (target == kArrayBuffer) g_array_buffer = buf;
@@ -1532,28 +1555,34 @@ HLE_FN(glBindBuffer) {
 }
 // OES_vertex_array_object (reached through dlsym on libGLESv2) -> ES 3.0 core vertex arrays.
 HLE_FN(glGenVertexArraysOES) {
+    if (off_thread()) return;
     if (real()) return gl.GenVertexArrays(c.i32(0), c.mem.ptr<GLuint>(c.x(1)));
     for (int i = 0; i < c.i32(0); ++i) c.mem.w32(c.x(1) + 4ull * static_cast<unsigned>(i), g_next_id++);
 }
 HLE_FN(glBindVertexArrayOES) {
+    if (off_thread()) return;
     g_vao = static_cast<GLuint>(c.x(0));
     g_element_buffer = g_vao_element[g_vao];
     if (real()) gl.BindVertexArray(g_vao);
 }
 HLE_FN(glDeleteVertexArraysOES) {
+    if (off_thread()) return;
     for (int i = 0; i < c.i32(0); ++i) g_vao_element.erase(c.mem.r32(c.x(1) + 4ull * static_cast<unsigned>(i)));
     if (real()) gl.DeleteVertexArrays(c.i32(0), c.mem.ptr<GLuint>(c.x(1)));
 }
 HLE_FN(glIsVertexArrayOES) { c.ret(real() ? gl.IsVertexArray(static_cast<GLuint>(c.x(0))) : 1); }
 HLE_FN(glActiveTexture) {
+    if (off_thread()) return;
     g_active_unit = static_cast<GLenum>(c.x(0));
     if (real()) gl.ActiveTexture(g_active_unit);
 }
 HLE_FN(glBindTexture) {
+    if (off_thread()) return;
     if (static_cast<GLenum>(c.x(0)) == kTexture2D) g_unit_tex[g_active_unit] = static_cast<GLuint>(c.x(1));
     if (real()) gl.BindTexture(static_cast<GLenum>(c.x(0)), static_cast<GLuint>(c.x(1)));
 }
 HLE_FN(glBindRenderbuffer) {
+    if (off_thread()) return;
     g_bound_rb = static_cast<GLuint>(c.x(1));
     if (real()) gl.BindRenderbuffer(static_cast<GLenum>(c.x(0)), g_bound_rb);
 }
@@ -1620,6 +1649,7 @@ HLE_FN(glRenderbufferStorage) {
     if (real()) gl.RenderbufferStorage(static_cast<GLenum>(c.x(0)), static_cast<GLenum>(c.x(1)), c.i32(2), c.i32(3));
 }
 HLE_FN(glTexImage2D) {
+    if (off_thread()) return;
     if (static_cast<GLenum>(c.x(0)) == kTexture2D && c.i32(1) == 0) {
         TexInfo& t = g_tex[g_unit_tex[g_active_unit]];
         t.w = c.i32(3);
@@ -1660,6 +1690,7 @@ HLE_FN(glUniformMatrix4fv) {
     if (real()) gl.UniformMatrix4fv(c.i32(0), c.i32(1), b8(c.x(2)), static_cast<const GLfloat*>(hp(c, c.x(3))));
 }
 static void gen_names(CallCtx& c, void (*real_fn)(GLsizei, GLuint*)) {
+    if (off_thread()) return;   // (made-up names would collide with the real ones)
     if (real()) return real_fn(c.i32(0), c.mem.ptr<GLuint>(c.x(1)));
     for (int i = 0; i < c.i32(0); ++i) c.mem.w32(c.x(1) + 4ull * static_cast<unsigned>(i), g_next_id++);
 }
@@ -1668,6 +1699,7 @@ HLE_FN(glGenBuffers) { gen_names(c, gl.GenBuffers); }
 HLE_FN(glGenFramebuffers) { gen_names(c, gl.GenFramebuffers); }
 HLE_FN(glGenRenderbuffers) { gen_names(c, gl.GenRenderbuffers); }
 HLE_FN(glDeleteBuffers) {
+    if (off_thread()) return;
     for (int i = 0; i < c.i32(0); ++i) {
         const GLuint b = c.mem.r32(c.x(1) + 4ull * static_cast<unsigned>(i));
         if (b == g_array_buffer) g_array_buffer = 0;
@@ -1676,6 +1708,7 @@ HLE_FN(glDeleteBuffers) {
     if (real()) gl.DeleteBuffers(c.i32(0), c.mem.ptr<GLuint>(c.x(1)));
 }
 HLE_FN(glDeleteTextures) {
+    if (off_thread()) return;
     for (int i = 0; i < c.i32(0); ++i) g_tex.erase(c.mem.r32(c.x(1) + 4ull * static_cast<unsigned>(i)));
     if (real()) gl.DeleteTextures(c.i32(0), c.mem.ptr<GLuint>(c.x(1)));
 }
@@ -1696,8 +1729,8 @@ HLE_FN(glDeleteFramebuffers) {
     gl.DeleteFramebuffers(c.i32(0), c.mem.ptr<GLuint>(c.x(1)));
 }
 HLE_FN(glDeleteRenderbuffers) { if (real()) gl.DeleteRenderbuffers(c.i32(0), c.mem.ptr<GLuint>(c.x(1))); }
-HLE_FN(glCreateShader) { c.ret(real() ? gl.CreateShader(static_cast<GLenum>(c.x(0))) : g_next_id++); }
-HLE_FN(glCreateProgram) { c.ret(real() ? gl.CreateProgram() : g_next_id++); }
+HLE_FN(glCreateShader) { c.ret(off_thread() ? 0 : real() ? gl.CreateShader(static_cast<GLenum>(c.x(0))) : g_next_id++); }
+HLE_FN(glCreateProgram) { c.ret(off_thread() ? 0 : real() ? gl.CreateProgram() : g_next_id++); }
 HLE_FN(glShaderSource) {
     const int n = c.i32(1);
     std::vector<const GLchar*> strs(static_cast<std::size_t>(n));

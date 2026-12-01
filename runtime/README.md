@@ -100,9 +100,17 @@ is only in the asset pack (the phone's data folder does not have it). From a pho
 installed, `adb shell pm path com.dena.a12021245` lists the three files and `adb pull` copies them.
 Split APKs chosen from different folders are remembered as one `game_package` line joined with `|`.
 
-**Save slots:** later starts show the launcher screen: **Start new save** (a new game from the
-prologue) and **Select existing save**: every slot with the player's name, rank and when it was last
-played; click one to continue it, or **Delete** it (asks first; the folder goes to the Recycle Bin).
+**Save slots:** once the first start has imported a phone save or started a new game, every later
+start goes straight into the save in use (`saves/current.txt`, the slot's id; without it, the most
+recently played slot). Slots are changed in the game, on **Settings > Saves** (`ui/settings_menu`):
+every slot with the player's name and rank (the one being played is marked); click another one to
+change to it, **Start a new save...** for a new game from the prologue in a new slot, or a slot's
+**Delete** button (the folder goes to the Recycle Bin; not for the slot being played). Each asks
+first. Changing the slot records it as the save in use and restarts the program into it
+(`platform::relaunch`: a new process on Windows, `execv` in place on Linux; the restart drops the
+arguments that choose a save or script a test). `--launcher` shows the old launcher screen first
+(**Start new save** / **Select existing save** with play and delete), e.g. when the save in use does
+not load.
 **Settings > Saves > Import save data from your phone...** imports a phone save at any time (also
 while playing; it becomes a new slot, "Phone save 2", ...). Importing copies the phone's `_xxx_`
 save files (~240 KB) into the slot, so each slot is a complete save of its own; the offline data
@@ -119,22 +127,35 @@ Only the file / folder pickers are the system's.
 (the old `continue` and `newgame` profile folders became the slots "Phone save" and "New game";
 "Phone save" still reads the save in the data folder, copy-on-write).
 ```powershell
-build-win\m72host.exe                      # launcher: new save / select a save
-build-win\m72host.exe --slot slot3         # play a slot directly
-build-win\m72host.exe --profile sweep --fresh-save --background   # throwaway test save, no launcher
-build-win\m72host.exe --new-game           # the old "newgame" folder, no launcher
+build-win\m72host.exe                      # the save in use (first start: import / new game)
+build-win\m72host.exe --slot slot3         # play another slot in this run only
+build-win\m72host.exe --launcher           # launcher screen: new save / select / delete a save
+build-win\m72host.exe --profile sweep --fresh-save --background   # throwaway test save, no slot
+build-win\m72host.exe --new-game           # the old "newgame" folder, no slot
 ```
-The game (portrait 720×1280) is framed in a landscape window (default 1920×1080) over a background
-artwork. **Settings**: the ☰ button in the top-right corner (or F1) opens pages for Gameplay,
-Graphics (window size presets 720p–4K, fullscreen, fit vs native 1:1 game picture, render
-resolution (default 3×), anti-aliasing (default 4× MSAA), frame rate (default 60; 30/120/display),
-background),
-Sound (master volume, mute), Controls (controller cursor speed, key list), Saves (import save data)
-and Cheats; they are saved in `settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game
-at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. the 2560×1440 preset).
+The game is framed in a landscape window (default 1920×1080) over a background artwork.
+**Settings**: the ☰ button in the top-right corner (or F1) opens pages for Gameplay,
+Graphics (window size presets 720p–4K, fullscreen, screen shape, fit vs native 1:1 game picture,
+render resolution (default 3×), anti-aliasing (default 4× MSAA), frame rate (default 60;
+30/120/display), background),
+Sound (master volume, mute), Controls (controller cursor speed, key list), Saves (the save slots:
+change slot, new save, delete; import save data) and Cheats; they are saved in `settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game
+at its own size (960×1280 or 720×1280) with 1:1 pixels whenever the window is tall enough (e.g. the
+2560×1440 preset).
+
+**Graphics > Screen shape** (`screen = tablet|phone|widescreen`, applies at the next start;
+`--screen ...` for one run, `--widescreen on|off` = widescreen / tablet; an old `widescreen = yes`
+line still reads as widescreen):
+- **Tablet** (default): a 3:4 screen, 960×1280 design space (`app::Screen`, `setup_screen` in
+  `android_app.cpp`). The game has its own layout for it (it ran on iPads): menus and backgrounds as
+  wide as the screen (`uiutl.calcFitOffsetX`), story scenes show more of the panorama. Render
+  resolution keeps the portrait pixel count at the chosen scale (2494×3326 at 3×).
+- **Phone**: the original portrait 720×1280.
+- **Widescreen** (a beta; the Settings menu says so): below.
 
 **Test modes** (both on by default):
-- **Gameplay > No Random Gacha**: the Summon screen's two banners become one banner whose 10-pull is
+- **Gameplay > No Random Gacha** (the Gameplay page shows only the choices; the details are here and
+  in the package README): the Summon screen's two banners become one banner whose 10-pull is
   free: one per completed main-story area (the numbered places on the quest map, 130 in all, 8–12
   per chapter; done = the clear flag of the area's last normal quest, which also opens the next
   area) or event (105 re-run events; the story end quests cleared), counted from the save, so an
@@ -164,18 +185,29 @@ at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. th
   still apply. Events the save has already started stay open. The two events without a story
   (メギトレ 鉄壁編, 緊急討伐イベント) stay open after the others; the April Fools tab is unchanged.
   Applies the next time the event list opens (game patch section 13).
-- **Gameplay > Widescreen** (off by default; applies at the next start; `--widescreen on|off` for one
-  run): the game fills the whole window instead of a portrait picture. The game gets a landscape
+- **Gameplay > No Gacha Popups** (off by default; `no_gacha_popups`): the red "check this" badges
+  on buttons (footer 強化 / ショップ, presents, missions, base camp, summon tabs, options, codex rows:
+  every menu part named `*badge*` / `*bdge*`) stay hidden, and the first-time tutorial popups
+  (`FieldUI_Leading`: "… が開放されました！", how-to slides, the guide characters' explanations, the
+  review request) close at once as if read to the end, so the game marks them seen and carries on as
+  after the last tap; ones with a choice (今すぐ向かう / あとで挑戦) take the second answer. The opening
+  tutorial's forced steps (pointing marker) stay, and Options > チュートリアル still replays them all
+  (`gk_tutorial_replay_text_data`). Badges already on screen go when the screen next refreshes them
+  (game patch section 16).
+- **Graphics > Screen shape > Widescreen** (a beta, off by default; applies at the next start;
+  `--screen widescreen` for one run): the game fills the whole window. The game gets a landscape
   screen of the window's shape (render resolution: the same pixel count as the portrait one at the
   chosen scale, e.g. 3840×2160 at 3× in 16:9, or the window's size with Match; host design space
   1280 high, as wide as the window's shape). The game has its own layout for screens wider than tall
-  (`uiutl.isFakeLandscape`, as on a tablet): menus in a 3:4 column in the middle (a little wider than
-  portrait, text not stretched), 3D cameras and the UI camera as wide as the screen, and two black
+  (`uiutl.isFakeLandscape`, a landscape tablet): menus in a 3:4 column in the middle (the Tablet
+  shape's width, text not stretched), 3D cameras and the UI camera as wide as the screen, and two black
   sprites over everything outside the column (`sprite_ScreenOut_L/R`). The game patch (section 12)
   drops those sprites, so 3D scenes (home, quest map, dungeons, battles) show what is beside the
   column, and fills in the rest: story backgrounds (4:1 panoramas the story camera pans over) fade
-  into black at their ends and bottom; story characters stay hidden until the story camera reaches
-  them (some of them would be in the portrait view), then fade in; full-screen 2D menu backgrounds
+  into black at their ends and bottom (the fade strips sit just in front of the background, behind
+  the characters: blended sprites still write depth, so strips in front cut characters off); story
+  characters stay hidden until the story camera reaches them (some of them would be in the Tablet
+  shape's 3:4 view), then fade in; full-screen 2D menu backgrounds
   (joints named like `bg`, as tall as the screen; the title artwork) are shown whole, fading into
   black at their sides with black beyond; popup dark layers (`*black*` planes) cover the screen; the
   wish list drawer sits at the screen's right edge. The fades are stacks of black sprites (the game
@@ -214,24 +246,33 @@ at its own 720×1280 with 1:1 pixels whenever the window is tall enough (e.g. th
   `change_by='spend_sopia'`, which only this shop uses, single and まとめ買い purchases alike. The
   save's real ソピア never changes. Applies within about a second (game patch section 15).
 - **Cheats > Max all unit levels / Max a unit's level...** (while playing): highest evolution (★6,
-  limit break 4) and Lv 80, through the game's own evolve / exp functions. "Max a unit's level..."
-  opens a dialog over the window with the player's Megido, 16 cards a page (name, Lv / cap): flip
-  with Prev / Next, the mouse wheel or Left / Right; click a card to max that unit; Esc, × or a click
-  outside closes it. Not during battles (the command waits until the battle ends).
-- **Cheats > Enable Story Mode (Skips Gameplay)** (off by default): the game's own story reader
-  instead of the game: the offline build's hub for players without an online account snapshot
-  ("ストーリーを読む", BGM, options, terms), with every main-story chapter unlocked (132 parts, 1013
-  scenes; event stories are not in it) and no battles. Normally unreachable (fresh starts get the
-  full game). While it is on the game treats the save as story-only (`common_def.isOfflineOnly`): the
-  title screen, the base camp and the quest map lead to the hub (from the hub, an idle base camp or
-  an idle main quest map the scene changes at once; elsewhere at the next trip to one of them), and a
-  new game's opening skips its battles. Nothing is written to the save for it (a new game still gets
-  its starting units); turned off, the hub goes back to the base camp (or the quest map before the
-  base camp opens). Saves that are story-only by their own flag stay in the hub.
-  Reading ahead belongs to Story Mode too: the offline build's "story open" campaign unlocks all 12
-  main chapters in the quest map's own ストーリーを読む list ("開放中！" badge). With Story Mode off
-  that campaign is switched off (`database.GK_STORY_OPEN_CAMPAIGN_CHAPTER` returns nothing), so the
-  list has only the story the player has reached, as in the original game outside the campaign.
+  limit break 4) and Lv 80, through the game's own evolve / exp functions. Both are switches, kept
+  with the save (`m72_max_levels.txt` in the save area, written by the game patch): "Max all unit
+  levels | Normal" covers every unit, also the ones that join while it is on; "Max a unit's level..."
+  opens a dialog over the window with the player's Megido, 16 cards a page (name, Lv / cap, or "ON
+  (was Lv n)"): flip with Prev / Next, the mouse wheel or Left / Right; a click on a card switches
+  that unit's max on, another click off; Esc, × or a click outside closes it. A unit is maxed while
+  either switch is on for it. Before a unit is raised, what it had is written to that file (exp,
+  evolution stage, evolution materials given, limit-break items, its library entry), and it gets
+  exactly that back when no switch is on for it any more (exp earned meanwhile is not kept: a maxed
+  unit earns none). Turning a switch on asks first ("Are you sure? This will break the game's
+  intended flow and balance significantly."; Yes / Cancel, Esc = Cancel): every time for Max all
+  unit levels, once per opening of the dialog for single units. Turning one off does not ask. While
+  a unit is maxed by a switch, the evolution missions count it with the evolution it really has
+  (their counters only go up). Not undone: anything the player does with a maxed unit (quests
+  cleared, character stories opened). Not during battles (the command waits until the battle ends).
+- **Cheats > Enable Story Mode (Skips Gameplay)** (off by default): read the whole main story ahead.
+  The offline build's "story open" campaign unlocks all 12 main chapters in the quest map's own
+  ストーリーを読む list ("開放中！" badge on the button); scenes play in the normal story player and
+  return to the quest map. Nothing else changes: the game plays as usual and nothing is written to
+  the save. With Story Mode off that campaign is switched off
+  (`database.GK_STORY_OPEN_CAMPAIGN_CHAPTER` returns nothing), so the list has only the story the
+  player has reached, as in the original game outside the campaign. Switched while the main quest map
+  is open, the list and the badge follow at once.
+  Story Mode used to put the save in the game's story-only mode (`common_def.isOfflineOnly`, the hub
+  `scene_basecamp_offline_only` for players without an online account snapshot). That trapped the
+  player in the hub, and the hub's scenes open a text-log-only reader that closes at once in this
+  port. A full save sent to the hub (its back-button history) now goes to its normal home instead.
 
 The menu talks to the game patch through small files in the slot's save area (`m72_options.txt`,
 `m72_command.txt` / `m72_result.txt`, `m72_units.txt`, `m72_free_pulls.txt`; `src/app/game_bridge.*`).
@@ -246,7 +287,7 @@ window); started from a terminal it prints its log there too.
 ## Layout
 | Path | Purpose |
 |---|---|
-| `src/core/guest_memory.*` | 64 GiB reserved guest arena (dynarmic fastmem layout), page commit tracking, heap/mmap allocators |
+| `src/core/guest_memory.*` | 64 GiB reserved guest arena (dynarmic fastmem layout), page commit tracking, heap (16 GiB of address space, committed as used) / mmap allocators |
 | `src/core/elf_loader.*` | AArch64 ELF loader + relocations (RELATIVE/ABS64/GLOB_DAT/JUMP_SLOT) |
 | `src/core/cpu.*` | dynarmic A64 wrapper; per-host-thread CPU stack for nested host→guest calls; exclusive monitor; faults |
 | `src/core/hle.*` | HLE registry (`HLE_FN`), AAPCS64 argument access, varargs/va_list, printf engine |
@@ -264,8 +305,8 @@ window); started from a terminal it prints its log there too.
 | `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
 | `src/app/game_bridge.*` | the Settings menu's link to the game patch: test-mode options, Cheats commands and their answers, the unit list (files in the slot's save area) |
 | `src/app/game_files.*` | finding/checking the player's game (XAPK / APKS / APKM, merged or split APKs, by content) and data folder; unpacking a bundle's APKs to the cache |
-| `src/app/save_slots.*` | save slots: folders + `slot.ini`, player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
-| `src/ui/launcher.*` | the program's own screens before the game starts (`gles::present_host`): launcher (start new save / select existing save / delete), first-start questions and messages (`ask`), progress |
+| `src/app/save_slots.*` | save slots: folders + `slot.ini`, the save in use (`current.txt`), player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
+| `src/ui/launcher.*` | the program's own screens before the game starts (`gles::present_host`): first-start questions and messages (`ask`), progress, and the launcher shown with `--launcher` (start new save / select existing save / delete) |
 | `src/app/game_patches.*`, `patches/m72_patches.py` | game patches run inside the game's own Python (see below) |
 | `patches/debug/*.py` | debug helpers for `--py` (scene/state tracer, jump to an opening step) |
 | `src/platform/window_sdl.cpp` | SDL3 window, GLES context, letterbox, mouse/keyboard/controller input, text input/IME |
@@ -405,6 +446,14 @@ opening to a given step.
   120, or the display's refresh rate (vsync). Game time stays measured, so speed is right even when
   a frame is late. ≤60: the engine's own limiter (now with precise sleeps); 120: the runtime paces
   frames itself. Measured: quest map 120 fps, demo battle 113–119 fps at 120.
+* **Big text boxes** (`app/text_cap.cpp`): every text box is an `MVGL::Draw::TextRenderer2` sized in
+  render-resolution pixels, with up to three pixel buffers (up to 12 bytes a pixel) in the guest heap
+  plus a texture, so at 3× it costs 9 times the phone's memory. The end credits (~26 columns of up
+  to 3599×6059 px) asked for ~3.4 GB and ran the old 2 GiB heap out. Its `FinishInitialize` (vtable
+  slot) is hooked: a box over 4 megapixels gets its size, font size, line pitch, offsets and letter
+  spacing scaled down together before its buffers are made, so the layout is unchanged and the
+  texture is stretched over the same spot (a little softer). Ordinary UI text is far below the
+  limit. Credits at 3× now peak at ~1.4 GB of heap. The heap itself has 16 GiB of address space.
 
 ### Sound (OpenSL ES)
 The game decodes its Ogg files itself and plays PCM through OpenSL ES buffer queues: one player per
@@ -422,6 +471,6 @@ stereo at the device rate); `--py patches/debug/trace_sound.py` logs the game's 
 `<enter>`/`<esc>`), `--click F:X:Y` (window-pixel click for the window UI), `--window WxH|fullscreen`,
 `--scale fit|native`, `--profile NAME`, `--background`, `--click F:X:Y`, `--fps 30|60|120|display`, `--render-scale match|1|1.5|2|3`, `--msaa 0|2|4|8`, `--new-game`, `--fresh-save` (wipe the profile's save
 folder), `--py FILE`, `--trace-imports`, `--log FILE`, `--root DIR`, `--game FILE` (the XAPK / APKS /
-APKM, a merged APK, a split APK or their folder; repeat it to give split APKs one by one), `--data DIR` (the game data folder), `--slot ID` (skip the launcher),
+APKM, a merged APK, a split APK or their folder; repeat it to give split APKs one by one), `--data DIR` (the game data folder), `--slot ID` (play that slot in this run), `--launcher` (show the save launcher first),
 `--launcher-script "wait:N;tap:X:Y;key:back;key:enter;menu;click:PX:PY;shot:FILE"` (drive the
 launcher, setup screens and Settings menu in tests).

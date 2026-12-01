@@ -32,7 +32,11 @@ Slot create(const std::string& root, bool imported, const std::string& label = "
 // A new slot with a copy of the phone save in `files_dir` (a folder with _xxx_user_data). Returns ""
 // and sets *out, or an error for the player.
 std::string import_save(const std::string& root, const std::string& files_dir, Slot* out);
-// Changes whenever a slot is created, imported or removed (the launcher refreshes its list).
+// The slot the program starts in: the one chosen last (the first start's question, or Settings >
+// Saves). "" = none recorded yet (the caller then takes the most recently played slot).
+std::string current(const std::string& root);
+void set_current(const std::string& root, const std::string& id);
+// Changes whenever a slot is created, imported or removed (the slot lists refresh).
 unsigned generation();
 // Moves the slot folder to the Recycle Bin / Trash (permanent=true: deletes it). False on failure.
 bool remove(const Slot& s, bool permanent);

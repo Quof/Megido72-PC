@@ -22,26 +22,29 @@
 # 4. Bridge to the host's Settings menu: options (m72_options.txt) and commands (m72_command.txt ->
 #    m72_result.txt) in the save area; commands are picked up from the per-frame mvge.sync().
 # 5. Cheats: max all units / one unit (highest evolution and level, through the game's own evolve
-#    and exp functions; not during battles). Infinite ST: stamina always reads full and is not spent.
+#    and exp functions; not during battles): switches, what each unit had before is kept in the save
+#    area and put back when they are turned off. Infinite ST: stamina always reads full and is not spent.
 # 6. No Random Gacha (test mode, on by default): the two summon banners become one with a free 10-pull
 #    per completed main-story area (130) or event (counted from the save, minus pulls used): 3
 #    summonable Megido the player does not own + 7 summonable orbs they do not own, random once they
 #    own them all.
 # 7. No Overleveling Bosses (Hard Mode, off by default): units above a quest's recommended level fight
 #    at it, evolution capped to match (only the battle's copy of each unit).
-# 8. Story Mode (Cheats, off by default): the game's own story reader ("read the story" hub: every
-#    main-story chapter, no battles) instead of the game. The save is not changed. While it is off,
-#    the quest map's story list has only what the player has reached (no read-ahead campaign).
+# 8. Story Mode (Cheats, off by default): the quest map's "read the story" list has every main-story
+#    chapter (the offline build's read-ahead campaign); off, only what the player has reached. The
+#    game itself and the save are not changed.
 # 9. Battles start on Manual: a new save's main-story battles are no longer preset to Full Auto.
 # 10. Quicker screen changes: slow queries on the game's master database are answered from a cache
 #     folder after the first time.
 # 11. Power up everyone: a button in the power-up list gives every Megido the evolution materials it
 #     can take now (owned, level high enough), one unit after another in the list's order.
-# 12. Widescreen (test mode, off by default): with a landscape screen the game's own tablet layout
-#     is used without its black side covers; story and menu backgrounds fade into black at their
-#     sides, story characters wait for the story camera, popup dark layers cover the screen; quest
+# 12. Widescreen (Graphics > Screen shape, a beta, off by default): with a landscape screen the game's
+#     own landscape-tablet layout is used without its black side covers; story and menu backgrounds fade
+#     into black at their sides, story characters wait for the story camera (until they reach the
+#     tablet's 3:4 view), popup dark layers cover the screen; quest
 #     maps ask the host for a backdrop under their 3D scene (what the map leaves empty); the bottom
-#     bands (footer, quest map panel) slope down onto the bottom of the screen at the sides.
+#     bands (footer, quest map panel) slope down onto the bottom of the screen at the sides; the
+#     battles' turn-order bar becomes a gauge of its own beside the battlefield (both ends in view).
 # 13. Events in story order (Settings > Gameplay, off by default): the event list follows the main
 #     story's timeline (from a community timeline sheet) and each event opens once the main-story
 #     chapter it comes after is cleared; events the save has already started stay open.
@@ -49,6 +52,11 @@
 #     event?") can be read again in the event's story list as soon as it has been played.
 # 15. Free Sopia shop (Settings > Cheats, off by default): the Sopia shop's items cost nothing (the
 #     prices stay on show; the shop reads a full Sopia balance and the payment is skipped).
+# 16. No Gacha Popups (Settings > Gameplay, off by default): no red "check this" badges on buttons and
+#     no first-time tutorial popups (each counts as read; "go now / later" ones answer "later"). The
+#     Options tutorial list still shows them on request.
+# 17. When the game wipes its own save data (data recovery, delete account, a new game's first start),
+#     what the patches remember about that save (max-level snapshots, free pulls taken) is reset too.
 import sys
 import __builtin__
 
@@ -183,6 +191,18 @@ def patch_user_data(mod):
     def useST(self, st_use, *args, **kwargs):
         return orig_use_st(self, 0 if option('infinite_st') else st_use, *args, **kwargs)
 
+    # Units maxed by the Cheats switches count in the evolution missions with the evolution they
+    # really have: the counters only ever go up, so a switch would complete those missions for good.
+    orig_mission = cls.checkMissionCount
+
+    def checkMissionCount(self, *args, **kwargs):
+        held = mx_real_evolution(self)
+        try:
+            return orig_mission(self, *args, **kwargs)
+        finally:
+            for c, level in held:
+                c['evolve_level'] = level
+
     orig_create_quest = cls.createQuestInfo
 
     def createQuestInfo(self, *args, **kwargs):
@@ -207,6 +227,7 @@ def patch_user_data(mod):
     cls.save = save
     cls.getST_now = getST_now
     cls.useST = useST
+    cls.checkMissionCount = checkMissionCount
     cls.createQuestInfo = createQuestInfo
     cls._m72_patched = True
     return True
@@ -264,6 +285,62 @@ def write_file(name, text):
             f.close()
     except Exception as e:
         log('write %s: %r' % (name, e))
+
+
+# State that must not be lost or half-written (the max-level snapshots, the free pulls taken): kept as
+# two copies, each ending in a mark. A crash or a full disk in the middle of a write leaves one of them
+# whole; a file from before this was added (no mark, no second copy) is read as it is.
+STATE_END = '#end'
+
+
+def read_text(name):
+    try:
+        f = open(FILES + name, 'rb')
+        try:
+            return f.read()
+        finally:
+            f.close()
+    except IOError:
+        return None
+
+
+def parse_kv(text):
+    out = {}
+    for line in (text or '').split('\n'):
+        k, sep, v = line.partition('=')
+        if sep:
+            out[k.strip()] = v.strip()
+    return out
+
+
+def read_state(name):
+    main, spare = read_text(name), read_text(name + '.new')
+    for text in (main, spare):
+        if text is not None and text.rstrip().endswith(STATE_END):
+            return parse_kv(text)
+    return parse_kv(main)
+
+
+def write_state(name, text):
+    # The spare copy first, then the file itself; each is read back. False = the spare could not be
+    # written (the file is then untouched, still the old state).
+    text = text + STATE_END + '\n'
+    done = 0
+    for n in (name + '.new', name):
+        try:
+            f = open(FILES + n, 'wb')
+            try:
+                f.write(text)
+            finally:
+                f.close()
+            if read_text(n) != text:
+                raise IOError('did not read back')
+            done += 1
+        except Exception as e:
+            log('write %s: %r' % (n, e))
+            if not done:
+                return False
+    return True
 
 
 _options = [None, 0]   # cached options, frame of the last read
@@ -339,6 +416,7 @@ def patch_mvge(mod):
             try:
                 poll_commands()
                 story_switch()
+                mx_poll()
             except Exception as e:
                 log('poll error: %r' % (e,))
             finally:
@@ -364,6 +442,11 @@ def patch_mvge(mod):
 
 
 # ---- 5. Cheats (Settings > Cheats): unit levels, through the game's own level-up / evolve functions.
+# Two kinds of switch: "Max all unit levels" (every unit, also the ones that join while it is on) and
+# one per unit ("Max a unit's level"). A unit is at its highest evolution and level while either is on
+# for it. What it had before (exp, evolution stage, the evolution materials given, limit-break items,
+# its library entry) is kept in the save area and put back once neither is on. Evolution missions
+# count a maxed unit with the evolution it really has (patch_user_data).
 def in_battle():
     return 'battle_action_manager' in sys.modules   # only loaded by battle scenes
 
@@ -387,17 +470,115 @@ def unit_name(cid):
 
 
 def write_units(ud):
-    from character_data import calcCharacterRarity, getCharacterLevelCap
+    # For the unit picker: id, level, level cap, switches (1 = its own, 2 = maxed by a switch), the
+    # level it really has, name.
+    from character_data import calcCharacterRarity, getCharacterLevelCap, calcCharacterLevelFromExp
+    from database import getCharacterInfo
+    st = mx_state()
     lines = []
     for cid in sorted(int(k) for k in ud.character.keys()):
         c = ud.getCharacter(cid)
         try:
             cap = getCharacterLevelCap(calcCharacterRarity(c))
-            lines.append('%d\t%d\t%d\t%s' % (cid, int(ud.getCharacterLevel(cid)), int(cap), unit_name(cid).replace('\t', ' ')))
+            level = real = int(ud.getCharacterLevel(cid))
+            s = st['snap'].get(cid)
+            if s is not None:
+                real = int(calcCharacterLevelFromExp(cid, s['exp'], getCharacterInfo(cid)['rare'] + s['evolve_level']))
+            flags = (1 if cid in st['own'] else 0) | (2 if s is not None else 0)
+            lines.append('%d\t%d\t%d\t%d\t%d\t%s' % (cid, level, int(cap), flags, real, unit_name(cid).replace('\t', ' ')))
         except Exception as e:
             log('unit %d: %r' % (cid, e))
     write_file('m72_units.txt', '\n'.join(lines) + '\n')
     return len(lines)
+
+
+# The switches and what the maxed units had before, in the save area:
+#   all=0|1
+#   u<character id>=<its own switch>|<exp>|<evolve_level>|<present_1..10>|<limit-break items>|<library evolve_level>
+# A unit has a line while a switch keeps it maxed ("-" = the unit had no such value).
+MX_STATE = 'm72_max_levels.txt'
+_mx = [None]
+
+
+def mx_state():
+    # {'all': the switch for every unit, 'own': ids with their own switch on, 'snap': {id: what it had}}
+    if _mx[0] is None:
+        kv = read_state(MX_STATE)
+        own, snap = set(), {}
+        for k, v in kv.iteritems():
+            if k[:1] != 'u':
+                continue
+            try:
+                f = v.split('|')
+                cid = int(k[1:])
+                snap[cid] = {'exp': int(f[1]), 'evolve_level': int(f[2]), 'present': f[3],
+                             'lb': None if f[4] == '-' else int(f[4]), 'lib': None if f[5] == '-' else int(f[5])}
+                if f[0] == '1':
+                    own.add(cid)
+            except (ValueError, IndexError):
+                log('max levels: unreadable line %s=%s' % (k, v))
+        _mx[0] = {'all': kv.get('all') == '1', 'own': own, 'snap': snap, 'seen': None}
+    return _mx[0]
+
+
+def mx_write():
+    st = mx_state()
+    lines = ['all=%d' % (1 if st['all'] else 0)]
+    for cid in sorted(st['snap']):
+        s = st['snap'][cid]
+        lines.append('u%d=%d|%d|%d|%s|%s|%s' % (cid, 1 if cid in st['own'] else 0, s['exp'], s['evolve_level'], s['present'],
+                                              '-' if s['lb'] is None else '%d' % s['lb'],
+                                              '-' if s['lib'] is None else '%d' % s['lib']))
+    return write_state(MX_STATE, '\n'.join(lines) + '\n')
+
+
+def mx_snapshot(ud, c):
+    # Everything max_evolve() / max_level() change for a unit.
+    from character_data import MAX_PRESENT_NUM
+    lib = ud.getLibraryCharacter(c['character_id'])
+    return {'exp': int(c['exp']), 'evolve_level': int(c['evolve_level']),
+            'present': ''.join('1' if c.get('present_%d' % (i + 1)) else '0' for i in xrange(MAX_PRESENT_NUM)),
+            'lb': int(c['limit_break_item_counter']) if 'limit_break_item_counter' in c else None,
+            'lib': int(lib['evolve_level']) if lib is not None and 'evolve_level' in lib else None}
+
+
+def mx_restore(ud, c, snap):
+    # Puts back what mx_snapshot() kept; True if the unit changed.
+    want = {'exp': snap['exp'], 'evolve_level': snap['evolve_level']}
+    for i, ch in enumerate(snap['present']):
+        want['present_%d' % (i + 1)] = ch == '1'
+    changed = False
+    for k, v in want.iteritems():
+        if c.get(k) != v:
+            c[k] = v
+            changed = True
+    if snap['lb'] is None:
+        if 'limit_break_item_counter' in c:
+            del c['limit_break_item_counter']
+            changed = True
+    elif c.get('limit_break_item_counter') != snap['lb']:
+        c['limit_break_item_counter'] = snap['lb']
+        changed = True
+    lib = ud.getLibraryCharacter(c['character_id'])
+    if lib is not None and snap['lib'] is not None and lib.get('evolve_level') != snap['lib']:
+        lib['evolve_level'] = snap['lib']   # the evolving raised the unit's library entry too
+        changed = True
+    return changed
+
+
+def mx_real_evolution(ud):
+    # For the mission counters: units a switch has maxed get the evolution they really have for the
+    # count. Returns [(unit, its maxed evolution)] to put back afterwards.
+    held = []
+    try:
+        for cid, s in mx_state()['snap'].iteritems():
+            c = ud.character.get(cid)
+            if c is not None and c['evolve_level'] != s['evolve_level']:
+                held.append((c, c['evolve_level']))
+                c['evolve_level'] = s['evolve_level']
+    except Exception as e:
+        log('max levels: missions: %r' % (e,))
+    return held
 
 
 def max_evolve(c):
@@ -429,40 +610,78 @@ def max_level(c):
     return False
 
 
-def max_units(ud, cids):
-    changed = 0
-    for cid in cids:
+def units_changed(ud):
+    # After unit data was changed: the status cache, the save, the screens that show units.
+    try:
+        from ui_field_util import clearStatusDataCache
+        clearStatusDataCache(None)
+    except Exception:
+        pass
+    ud.save(False, bUpload=False)
+    try:   # refresh the power-up screen / footer badge if they are open
+        from ui_manager import g_fieldUiManager
+        ui = g_fieldUiManager.getUI('home_character')
+        if ui is not None and getattr(ui, 'selectedChara', None) is not None:
+            ui.changePowerupChara(ui.selectedChara['character_id'])
+        menu = g_fieldUiManager.getUI('home_menu')
+        if menu is not None:
+            menu.updateBadge_Characer()
+    except Exception as e:
+        log('refresh: %r' % (e,))
+
+
+def mx_apply(ud):
+    # Brings the units in line with the switches: a unit a switch is on for is maxed (what it had is
+    # kept first), a maxed unit no switch is on for any more gets back what it had.
+    # Returns (units raised, units put back, ids that had nothing to raise).
+    st = mx_state()
+    snap, roster = st['snap'], list(ud.getAllCharacterId())
+    todo = [cid for cid in roster if cid not in snap and (st['all'] or cid in st['own'])]
+    for cid in todo:
+        snap[cid] = mx_snapshot(ud, ud.getCharacter(cid))
+    if todo and not mx_write():   # on disk before the save changes - or the save does not change
+        for cid in todo:
+            del snap[cid]
+        log('max levels: the state file could not be written; no unit was changed')
+        return 0, 0, []
+    raised, same = 0, []
+    for cid in todo:
         c = ud.getCharacter(cid)
-        if c is None:
-            continue
-        evolved = max_evolve(c)
-        if max_level(c) or evolved:
-            changed += 1
-    if changed:
         try:
-            from mission_def import MISSION_FIRST_CHARACTER_003, MISSION_EVENT_CHARACTER_002, MISSION_FIRST_CHARACTER_501
-            for m in (MISSION_FIRST_CHARACTER_003, MISSION_EVENT_CHARACTER_002, MISSION_FIRST_CHARACTER_501):
-                ud.checkMissionCount(m)   # evolution missions recount from the unit data
+            evolved = max_evolve(c)
+            if max_level(c) or evolved:
+                raised += 1
+            else:
+                same.append(cid)
         except Exception as e:
-            log('missions: %r' % (e,))
-        try:
-            from ui_field_util import clearStatusDataCache
-            clearStatusDataCache(None)
-        except Exception:
-            pass
-        ud.save(False, bUpload=False)
-        try:   # refresh the power-up screen / footer badge if they are open
-            from ui_manager import g_fieldUiManager
-            ui = g_fieldUiManager.getUI('home_character')
-            if ui is not None and getattr(ui, 'selectedChara', None) is not None:
-                ui.changePowerupChara(ui.selectedChara['character_id'])
-            menu = g_fieldUiManager.getUI('home_menu')
-            if menu is not None:
-                menu.updateBadge_Characer()
-        except Exception as e:
-            log('refresh: %r' % (e,))
+            log('max levels: unit %d: %r' % (cid, e))
+    back, gone = 0, [cid for cid in snap if not (st['all'] or cid in st['own'])]
+    for cid in gone:
+        c = ud.getCharacter(cid)
+        if c is not None and mx_restore(ud, c, snap[cid]):
+            back += 1
+    if raised or back:
+        units_changed(ud)
+    for cid in gone:
+        del snap[cid]
+    st['own'] &= set(snap)
+    st['seen'] = len(roster)
+    mx_write()
     write_units(ud)
-    return changed
+    return raised, back, same
+
+
+def mx_poll():
+    # Max all unit levels is on: units that have joined since are maxed too.
+    st = mx_state()
+    if not st['all']:
+        return
+    ud = user_data_ready()
+    if ud is None or in_battle() or len(ud.character) == st['seen']:
+        return
+    st['seen'] = len(ud.character)
+    if any(cid not in st['snap'] for cid in ud.character):
+        log('max levels: %d new unit(s) maxed' % mx_apply(ud)[0])
 
 
 class Later(Exception):
@@ -489,16 +708,37 @@ def cmd_list_units(arg):
 
 
 def cmd_max_all(ud, arg):
-    n = max_units(ud, ud.getAllCharacterId())
-    return 'Every unit is at max evolution and level (%d changed).' % n if n else 'Every unit was already maxed.'
+    # "max_all on" / "max_all off"
+    st = mx_state()
+    st['all'] = arg.strip() != 'off'
+    raised, back, same = mx_apply(ud)
+    if st['all']:
+        return 'Every unit is at max evolution and level (%d changed).' % raised if raised else 'Every unit was already maxed.'
+    text = '1 unit is back at its own level' if back == 1 else '%d units are back at their own levels' % back
+    kept = len(st['snap'])
+    return text + (' (%d still maxed singly).' % kept if kept else '.')
 
 
 def cmd_max_unit(ud, arg):
-    cid = int(arg)
+    # "max_unit <character id> on" / "... off": the unit's own switch
+    parts = arg.split()
+    cid = int(parts[0])
+    on = len(parts) < 2 or parts[1] != 'off'
     if ud.getCharacter(cid) is None:
         return 'That unit is not in your roster.'
-    name = unit_name(cid)
-    return ('%s is now at max evolution and Lv 80.' if max_units(ud, [cid]) else '%s was already maxed.') % name
+    st, name = mx_state(), unit_name(cid)
+    if on:
+        st['own'].add(cid)
+        if cid in mx_apply(ud)[2] and not st['all']:   # nothing to raise: no switch for it
+            st['own'].discard(cid)
+            mx_apply(ud)
+            return '%s is already at max evolution and Lv 80.' % name
+        return '%s is now at max evolution and Lv 80.' % name
+    st['own'].discard(cid)
+    mx_apply(ud)
+    if cid in st['snap']:
+        return '%s stays maxed: Max all unit levels is on.' % name
+    return '%s is back at Lv %d.' % (name, int(ud.getCharacterLevel(cid)))
 
 
 COMMANDS['list_units'] = cmd_list_units
@@ -558,7 +798,7 @@ def weighted(entries):
 
 def pulls_used():
     try:
-        return int(read_kv(NRG_STATE).get('used', '0'))
+        return int(read_state(NRG_STATE).get('used', '0'))
     except ValueError:
         return 0
 
@@ -673,7 +913,7 @@ def nrg_draw():
     for _ in xrange(3):
         picks.append(megido.pop(rnd(len(megido))) if megido else pool['megido'][rnd(len(pool['megido']))])
     items = [{'item_name': e[0], 'item_value': e[1], 'item_count': 1, 'enable_mimic': True} for e in picks]
-    write_file(NRG_STATE, 'used=%d\n' % (pulls_used() + 1))
+    write_state(NRG_STATE, 'used=%d\n' % (pulls_used() + 1))
     log('free 10-pull: Megido %s, orbs %s' % ([e[2] for e in picks[7:]], [e[2] for e in picks[:7]]))
     # purchaseGacha moves the 2nd result to the end for 10-pulls: pre-order so they show as drawn
     return [items[0], items[9]] + items[1:9]
@@ -830,38 +1070,16 @@ def patch_battle_units(mod):
     return True
 
 
-# ---- 8. Story Mode (Settings > Cheats, off by default): the game's own story reader. The offline build
-# gives it to players who start without an account snapshot from the online service: a hub ("read the
-# story", BGM, options, terms) with every main-story chapter unlocked, and no battles. With
-# Story Mode on, the game treats the save as story-only (common_def.isOfflineOnly): the title screen, the
-# base camp and the quest map lead to that hub, and a new game's opening skips its battles. Nothing is
-# written to the save for it (the end of the opening reads the save's own flag, so a new game still gets
-# its starting units): turned off, the game goes back to the base camp (or the quest map before the base
-# camp opens). Saves that are story-only by their own flag stay in the hub.
-# Reading ahead is part of Story Mode too: the offline build runs a "story open" campaign that unlocks
-# every main-story chapter in the quest map's own "read the story" list (badge "now open"). Without Story
-# Mode that list shows only what the player has reached, like the original game outside the campaign.
-STORY_HUB ='app-script://SERVER/DBGK011/scene_basecamp_offline_only.scrp'
-HUB_SCENES = ('scene_basecamp.scrp', 'quest_main.scrp', 'scene_basecamp_offline_only.scrp')
-
-
+# ---- 8. Story Mode (Settings > Cheats, off by default): read the whole main story ahead. The offline
+# build runs a "story open" campaign that unlocks every main-story chapter in the quest map's own "read
+# the story" list (badge "now open" on its button). Story Mode keeps that campaign; without it the list
+# has only what the player has reached, like the original game outside the campaign. Nothing else
+# changes: the game plays as usual, scenes play in the normal story player and the save is not changed.
+# Switched while the quest map is open, the list and the badge follow at once.
+# (Story Mode used to send the player to the game's story-only hub instead; a full save whose
+# back-button history still leads there is sent to its normal home.)
 def story_mode():
     return option('story_mode', False)
-
-
-def patch_common_def(mod):
-    orig = getattr(mod, 'isOfflineOnly', None)
-    if orig is None:
-        return False                      # still importing
-    if getattr(orig, '_m72', False):
-        return True
-
-    def isOfflineOnly(*args, **kwargs):
-        return orig(*args, **kwargs) or story_mode()
-
-    isOfflineOnly._m72 = True
-    mod.isOfflineOnly = isOfflineOnly
-    return True
 
 
 def patch_database(mod):
@@ -881,85 +1099,56 @@ def patch_database(mod):
     return events
 
 
-def story_state():
-    # 'opening' (not started yet), 'own' (story-only by the save's own flag), 'game' (a full save), or None.
+def full_save():
+    # True for a save that has started the full game (not story-only by its own flag, opening done).
     um = sys.modules.get('user_data')
     ud = getattr(um, 'g_UserData', None) if um is not None else None
     if ud is None:
-        return None
+        return False
     from common_def import GAME_FLAG_GAME_START, GAME_FLAG_GAME_START_OFFLINE
-    if ud.getGameFlag(GAME_FLAG_GAME_START_OFFLINE):
-        return 'own'
-    return 'game' if ud.getGameFlag(GAME_FLAG_GAME_START) else 'opening'
-
-
-def normal_home():
-    # Where the title screen sends a full save: the quest map until the base camp opens, then the base camp.
-    from common_def import isOpen_Ajit
-    if not isOpen_Ajit():
-        return 'app-script://SERVER/DBGK011/quest_main.scrp?category=1'
-    return 'app-script://SERVER/DBGK011/scene_basecamp.scrp?login=1&point=13'
+    return bool(ud.getGameFlag(GAME_FLAG_GAME_START)) and not ud.getGameFlag(GAME_FLAG_GAME_START_OFFLINE)
 
 
 def story_redirect(uri):
+    # The story-only hub is never the place for a full save: its normal home instead (the quest map
+    # until the base camp opens, then the base camp).
     if not isinstance(uri, basestring):
         return uri
-    name = uri.split('?', 1)[0].rsplit('/', 1)[-1]
-    if name not in HUB_SCENES or story_state() != 'game':
+    if uri.split('?', 1)[0].rsplit('/', 1)[-1] != 'scene_basecamp_offline_only.scrp' or not full_save():
         return uri
-    if story_mode():
-        if name != 'scene_basecamp_offline_only.scrp':
-            log('story mode: %s -> the story hub' % name)
-            return STORY_HUB
-    elif name == 'scene_basecamp_offline_only.scrp':
-        target = normal_home()
-        log('story mode off: the story hub -> %s' % target.rsplit('/', 1)[-1])
-        return target
-    return uri
+    from common_def import isOpen_Ajit
+    if not isOpen_Ajit():
+        target = 'app-script://SERVER/DBGK011/quest_main.scrp?category=1'
+    else:
+        target = 'app-script://SERVER/DBGK011/scene_basecamp.scrp?login=1&point=13'
+    log('story hub -> %s' % target.rsplit('/', 1)[-1])
+    return target
 
 
-# Screens Story Mode may leave at once: (main UI, its pop-up frames when nothing is open, UIs it always has).
-IDLE_SCREENS = (('basecamp', 0, ()),
-                ('quest_field_main_field', 1, ('quest_field_symbol_select_main',)))   # the main quest map
-COMMON_UIS = ('home_menu', 'home_user_status', 'touch_effect')   # header, footer, touch effect
-
-
-def field_idle(mgr):
-    # The base camp / main quest map with nothing open on it (the UI manager drops closed UIs).
-    for main_id, pops, others in IDLE_SCREENS:
-        ui = mgr.getUI(main_id)
-        if ui is None:
-            continue
-        menus = getattr(ui, 'menuList', None) or {}
-        if len(menus.get('pop') or ()) > pops or menus.get('hide'):
-            return False
-        allowed = (main_id,) + COMMON_UIS + others
-        return all(k in allowed for k in mgr.list.keys())
-    return False
+_story_seen = [None]
 
 
 def story_switch():
-    # Changes the scene at once when Story Mode is switched while the player is in the story hub, the base
-    # camp or the main quest map with nothing open; anywhere else the next trip to one of them does it.
-    if in_battle() or story_state() != 'game':
+    # Story Mode switched while the main quest map is open: its story list and the button's badge follow.
+    on = story_mode()
+    seen, _story_seen[0] = _story_seen[0], on
+    if seen is None or on == seen:       # (a new scene builds the list with the current setting)
         return
     um = sys.modules.get('ui_manager')
     mgr = getattr(um, 'g_fieldUiManager', None) if um is not None else None
-    if mgr is None:
+    field = mgr.getUI('quest_field_main_field') if mgr is not None else None
+    if field is None or not hasattr(field, 'story_campaign_chapter'):
         return
-    on = story_mode()
-    hub = mgr.getUI('basecamp_offline_only')
-    if hub is not None:
-        if on or hub.isOpenMenu(checkpop=True):
-            return
-        target = normal_home()
-    elif on and field_idle(mgr):
-        target = STORY_HUB
-    else:
-        return
-    log('story mode %s: changing scene' % ('on' if on else 'off'))
-    from field_command import command_requestNextScene
-    command_requestNextScene(target, pushBackScene=False)
+    from database import GK_STORY_OPEN_CAMPAIGN_CHAPTER
+    field.story_campaign_chapter = GK_STORY_OPEN_CAMPAIGN_CHAPTER()
+    field.episodeInfoList = None          # rebuilt from story_campaign_chapter when the list opens
+    treasure = getattr(field, 'treasure', None)
+    popup = getattr(field, 'popupQuestInfo', None)
+    shown = getattr(field, 'anim_state', None) in (getattr(field, 'eSTATE_ANIM_OPEN', None),
+                                                   getattr(field, 'eSTATE_ANIM_STAY', None))
+    if treasure and shown and (popup is None or popup.isClosed()):   # (else it is set when the panel shows)
+        treasure.setVisible('%s_adjust_btn1_open' % field.treasureNode, len(field.story_campaign_chapter) > 0, True)
+    log('story mode %s: quest map story list updated' % ('on' if on else 'off'))
 
 
 # ---- 9. Battles start on Manual. The game remembers Manual / Auto / Full Auto per kind of quest
@@ -1028,27 +1217,200 @@ def patch_battle_main(mod):
 # and read from there from then on, by any screen and in later runs; a different copy of the database
 # gets its own folder. Only SELECTs on the master database are cached, only plain data (marshal), and a
 # cache file that does not read back exactly is ignored: the query runs as before.
+# "Exactly" includes the order: an answer is a dict of rows ('0', '1', ...), each a dict of columns, and
+# a dict iterates in an order that depends on the order its keys were added in. marshal writes a dict in
+# its own order and adds the keys back in that order, so a plain dump could come back with the rows (or
+# a row's columns) in another order than the database gave them. Where that happens the cache file is
+# written key by key in the game's own adding order instead ('0', '1', ... for the rows; the query's or
+# the table's column order within a row): it then loads straight into the same dicts, as fast as a
+# plain dump. What still does not come back the same is not kept.
 SQL_DIR = '/m72cache/'
 SQL_MASTER = 'MEDIASERVER/GKDB_offline/gk_param_editor'
 SQL_SLOW = 0.002          # seconds
-SQL_FORMAT = 1
-_sql = {'index': None, 'off': False}
+SQL_FORMAT = 2
+_sql = {'index': None, 'skip': None, 'off': False, 'schema': {}}
 
 
-def sql_index():
-    # The keys of the stored answers (index.txt, one per line), read once per interpreter.
-    if _sql['index'] is None:
+def sql_keys(which, name):
+    if _sql[which] is None:
         keys = set()
         try:
-            f = open(SQL_DIR + 'index.txt', 'rb')
+            f = open(SQL_DIR + name, 'rb')
             try:
                 keys.update(f.read().split())
             finally:
                 f.close()
         except IOError:
             pass
-        _sql['index'] = keys
-    return _sql['index']
+        _sql[which] = keys
+    return _sql[which]
+
+
+def sql_index():
+    # The keys of the stored answers (index.txt, one per line), read once per interpreter.
+    return sql_keys('index', 'index.txt')
+
+
+def sql_skip():
+    # The keys of the answers that cannot be kept (they do not come back in the same order).
+    return sql_keys('skip', 'skip.txt')
+
+
+def sql_note(name, which, key):
+    f = open(SQL_DIR + name, 'ab')
+    try:
+        f.write(key + '\n')
+    finally:
+        f.close()
+    _sql[which].add(key)
+
+
+def sql_same(a, b):
+    # Equal, and iterating gives the same order: the rows, and each row's columns.
+    if type(a) is not type(b) or a != b:
+        return False
+    if isinstance(a, dict):
+        if a.keys() != b.keys():
+            return False
+        for k in a:
+            x = a[k]
+            if isinstance(x, dict) and x.keys() != b[k].keys():
+                return False
+    return True
+
+
+def sql_table_columns(db, table):
+    # The column names of a table in the order it declares them (what "SELECT *" answers in), from
+    # its CREATE TABLE text (this database interface gives no rows for PRAGMA table_info).
+    if table not in _sql['schema']:
+        names = None
+        try:
+            info = db.runsql("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '%s'" % table)
+            text = info['0']['sql']
+            body = text[text.index('(') + 1:]
+            parts, depth, start = [], 0, 0
+            for i in xrange(len(body)):   # split at the commas outside parentheses
+                ch = body[i]
+                if ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    if depth == 0:
+                        parts.append(body[start:i])
+                        start = len(body)
+                        break
+                    depth -= 1
+                elif ch == ',' and depth == 0:
+                    parts.append(body[start:i])
+                    start = i + 1
+            parts.append(body[start:])
+            names = []
+            for part in parts:
+                part = part.strip()
+                if not part:
+                    continue
+                if part[0] in '`"[':
+                    close = ']' if part[0] == '[' else part[0]
+                    names.append(str(part[1:part.index(close, 1)]))
+                else:
+                    word = part.split()[0]
+                    if word.upper() not in ('PRIMARY', 'UNIQUE', 'KEY', 'CONSTRAINT', 'FOREIGN', 'CHECK', 'INDEX'):
+                        names.append(str(word))
+        except Exception as e:
+            log('sql cache: no column list for %s (%r)' % (table, e))
+            names = None
+        _sql['schema'][table] = names
+    return _sql['schema'][table]
+
+
+def sql_column_order(db, sql, native):
+    # An order to add a row's columns in that makes the row iterate like the game's own (`native`,
+    # the names as its row iterates), or None. Tried: as the query lists them, as the table declares
+    # them, and both backwards; each is checked with a real dict.
+    tries = []
+    try:
+        q = ' '.join(sql.split())
+        at = q.upper().find(' FROM ')
+        if q[:6].upper() == 'SELECT' and at > 0:
+            what, rest = q[6:at].strip(), q[at + 6:].strip().lstrip('`"[')
+            for word in ('DISTINCT ', 'ALL '):
+                if what.upper().startswith(word):
+                    what = what[len(word):].strip()
+            n = 0
+            while n < len(rest) and (rest[n].isalnum() or rest[n] == '_'):
+                n += 1
+            if '*' in what:
+                names = sql_table_columns(db, rest[:n]) if what == '*' and n else None
+            else:
+                names = [c.split()[-1].split('.')[-1].strip('`"[]') for c in what.split(',')]
+            if names:
+                tries = [names, names[::-1]]
+    except Exception as e:
+        log('sql cache: column order: %r' % (e,))
+    own = dict((k, k) for k in native)    # the row's own key objects (str, not unicode)
+    for names in tries:
+        if len(names) != len(native):
+            continue
+        try:
+            names = [own[c] for c in names]
+        except KeyError:
+            continue
+        d = {}
+        for c in names:
+            d[c] = None
+        if d.keys() == native:
+            return names
+    return None
+
+
+def sql_stream(db, sql, rows):
+    # The bytes of a marshal dump that loads as (SQL_FORMAT, sql, rows) with every key going in in the
+    # game's own order, or None when that cannot be done. Column names are written once (interned)
+    # and referred to after that, as marshal itself does; values are dumped one by one in version 0,
+    # which never interns, so the references stay right.
+    import marshal
+    if not isinstance(rows, dict) or not rows:
+        return None
+    keys = [str(i) for i in xrange(len(rows))]
+    for k in keys:
+        if k not in rows:
+            return None                   # not numbered the usual way
+    first = rows['0']
+    if not isinstance(first, dict) or not first:
+        return None
+    native = first.keys()
+    for c in native:
+        if type(c) is not str:
+            return None
+    for k in keys:
+        r = rows[k]
+        if not isinstance(r, dict) or r.keys() != native:
+            return None                   # rows with different columns
+    if marshal.loads(marshal.dumps(first)).keys() == native:
+        cols = native                     # a row comes back right as it is
+    else:
+        cols = sql_column_order(db, sql, native)
+        if cols is None:
+            return None
+    dumps = marshal.dumps
+
+    def i32(n):
+        return dumps(n, 0)[1:5]
+
+    n = len(cols)
+    named = ['t' + i32(len(c)) + c for c in cols]
+    again = ['R' + i32(j) for j in xrange(n)]
+    zeros = [0] * n
+    flat = [None] * (2 * n)
+    out = ['(' + i32(3) + dumps(SQL_FORMAT, 0) + dumps(sql, 0) + '{']
+    flat[0::2] = named
+    for k in keys:
+        r = rows[k]
+        flat[1::2] = map(dumps, map(r.__getitem__, cols), zeros)
+        out.append('s' + i32(len(k)) + k + '{' + ''.join(flat) + '0')
+        if k == '0':
+            flat[0::2] = again
+    out.append('0')
+    return ''.join(out)
 
 
 def sql_key(id, sql):
@@ -1060,33 +1422,47 @@ def sql_load(key, sql):
     import marshal
     f = open(SQL_DIR + key + '.bin', 'rb')
     try:
-        fmt, stored, rows = marshal.loads(f.read())
+        t = marshal.loads(f.read())
     finally:
         f.close()
-    if fmt != SQL_FORMAT or stored != sql:
+    if len(t) != 3 or t[0] != SQL_FORMAT or t[1] != sql:
         raise ValueError('different query')
-    return rows
+    return t[2]
 
 
-def sql_store(key, sql, rows):
+def sql_checked(data, sql, rows):
+    # The dump, if it loads as this very answer - same values, same order - else None.
     import marshal
+    if data is None:
+        return None
+    t = marshal.loads(data)
+    if len(t) == 3 and t[0] == SQL_FORMAT and t[1] == sql and sql_same(t[2], rows):
+        return data
+    return None
+
+
+def sql_store(db, key, sql, rows):
+    import marshal
+    data = None
     try:
-        data = marshal.dumps((SQL_FORMAT, sql, rows))
-        if marshal.loads(data)[2] != rows:
-            return                        # does not come back the same (not plain data)
-    except ValueError:
+        data = sql_checked(marshal.dumps((SQL_FORMAT, sql, rows)), sql, rows)
+        if data is None:
+            data = sql_checked(sql_stream(db, sql, rows), sql, rows)
+    except Exception as e:
+        log('sql cache: %r for %s' % (e, sql[:100]))
+        data = None
+    if data is None:
+        sql_skip()
+        sql_note('skip.txt', 'skip', key)
+        log('sql cache: not kept (does not come back the same): %s' % sql[:100])
         return
     f = open(SQL_DIR + key + '.bin', 'wb')
     try:
         f.write(data)
     finally:
         f.close()
-    f = open(SQL_DIR + 'index.txt', 'ab')
-    try:
-        f.write(key + '\n')
-    finally:
-        f.close()
-    sql_index().add(key)
+    sql_index()
+    sql_note('index.txt', 'index', key)
 
 
 class CachedDatabase(object):
@@ -1103,6 +1479,8 @@ class CachedDatabase(object):
                 or sql.lstrip()[:6].upper() != 'SELECT'):
             return self._m72_db.runsql(sql, *args, **kwargs)
         key = sql_key(self._m72_id, sql)
+        if key in sql_skip():
+            return self._m72_db.runsql(sql)
         if key in sql_index():
             try:
                 return sql_load(key, sql)
@@ -1114,7 +1492,7 @@ class CachedDatabase(object):
         rows = self._m72_db.runsql(sql)
         if time.time() - t0 >= SQL_SLOW:
             try:
-                sql_store(key, sql, rows)
+                sql_store(self._m72_db, key, sql, rows)
             except Exception as e:
                 log('sql cache: %r' % (e,))
                 _sql['off'] = True        # e.g. no cache folder: no more tries in this interpreter
@@ -1369,21 +1747,29 @@ def patch_powerup_list(mod):
     return True
 
 
-# ---- 12. Widescreen (Settings > Gameplay, a test mode, off by default). The host gives the game a
-# landscape screen the shape of the window instead of the portrait one. The game has its own layout
-# for screens wider than tall (uiutl.isFakeLandscape, as on a tablet): its menus in a 3:4 column in
-# the middle, the 3D cameras and the UI camera as wide as the screen, and two black sprites over
-# everything outside the column. Those sprites are dropped, so 3D scenes show what is beside it.
+# ---- 12. Widescreen (Settings > Graphics > Screen shape, a beta, off by default: the default shape is
+# Tablet, 3:4, which needs nothing here). The host gives the game a landscape screen the shape of the
+# window instead of the portrait one. The game has its own layout for screens wider than tall
+# (uiutl.isFakeLandscape): its menus in a 3:4 column in the middle (a tablet's width), the 3D cameras
+# and the UI camera as wide as the screen, and two black sprites over everything outside the column.
+# Those sprites are dropped, so 3D scenes show what is beside it.
 # Story scenes: the background (a 4:1 panorama the story's camera pans over) fades into black at its
 # edges, and characters show only once the story's camera reaches them (when some of them would be in
-# the portrait view), fading in over a short distance; the game's own fades still apply.
+# the tablet's 3:4 view, the column), fading in over a short distance; the game's own fades still apply.
 # Menus: a full-screen 2D background (a joint named like "bg", as tall as the screen) is shown whole,
 # its left and right edges fading into black and black beyond them; the dark layer behind popups
 # ("black" planes) covers the whole screen; the wish list drawer sits at the screen's right edge
 # instead of the column's (its closed body was parked just outside the column).
+# Battles: their dark layers (the dim after 20 s without input, the unit detail windows' backdrop)
+# are not UI-manager menus; they are widened the same way when their frame opens.
 # Bottom bands (the footer, the quest maps' area panel): they end just outside the column, curling up
 # to a straight side. The host carries them on instead (curving down onto the bottom of the screen,
 # in their own colours, over their ends); the patch sends where they are.
+# Battles: the turn-order bar is drawn to run down the left edge of the screen (a ribbon with one
+# straight side, longer than the screen is tall, the units' icons hanging off it). Fitted to the
+# column's left edge it is a line through the 3D scene, cut off at the top and the bottom. It becomes
+# a gauge of its own instead: a little smaller, so both of its ends (their caps) are in view, just
+# outside the column, with a thin rail along its straight side and a soft dark panel behind it.
 WS_SIDES = ('sprite_ScreenOut_L', 'sprite_ScreenOut_R')
 WS_FADE_N = 24        # strips per faded edge (black, more transparent towards the picture)
 WS_FADE_SIDE = 1.2    # UI units (1 unit = calcScreenScale() design pixels, about 225)
@@ -1413,7 +1799,7 @@ def widescreen():
 
 def ws_geo():
     # Screen sizes in UI units (1 unit = calcScreenScale() design pixels): half the screen's width,
-    # half the 3:4 column's, half the portrait view's, the screen's height.
+    # half the 3:4 column's (a tablet's screen), half the phone's portrait view's, the screen's height.
     g = _ws_geo
     if not g:
         import mvge
@@ -1464,7 +1850,11 @@ def ws_story_bg(ui, st):
     hw = bb.getMaxEdge().getX() * k.getX()
     hh = bb.getMaxEdge().getY() * k.getY()
     cx, cy, z = p.getX() + q.getX(), p.getY() + q.getY(), p.getZ() + 0.5
-    key = (round(cx, 4), round(cy, 4), round(hw, 4), round(hh, 4))
+    # z is part of the key: the background starts at z 0 and the game moves it back to -200 on its
+    # first camera update. Strips left at 0.5 are in front of the characters (z about -99) and of the
+    # textbox's top edge, and even their see-through rows hide what is behind them (depth), which cut
+    # the characters off at the top of the bottom fade.
+    key = (round(cx, 4), round(cy, 4), round(z, 4), round(hw, 4), round(hh, 4))
     if st.get('key') == key:
         return
     if 'left' not in st:
@@ -1481,11 +1871,12 @@ def ws_story_bg(ui, st):
 
 
 def ws_story_chars(ui, st):
-    # A character the story's camera has not reached yet (none of it in the portrait view) is hidden;
-    # its alpha is the game's alpha times how far it is in view. The game's alpha is remembered: when
-    # the figure no longer has the value set here, the game has changed it.
+    # A character the story's camera has not reached yet (none of it in the tablet's 3:4 view, what
+    # the Tablet shape shows) is hidden; its alpha is the game's alpha times how far it is in view.
+    # The game's alpha is remembered: when the figure no longer has the value set here, the game has
+    # changed it.
     seen = st.setdefault('chr', {})
-    limit = ws_geo()['portrait']
+    limit = ws_geo()['col']
     for key, c in ui.figurelist.items():
         if not key.startswith('chr') or not isinstance(c, dict) or c.get('figure') is None:
             continue
@@ -1707,6 +2098,206 @@ def ws_scene_fill(mgr):
         mvge.openURL('m72://widescreen-fill/%d' % (1 if want else 0))
 
 
+WS_GAUGE_SIZE = 0.85    # the turn-order bar's size (at 1 its ends are beyond the top and the bottom)
+WS_GAUGE_OUT = 0.17     # its straight side: this far outside the column (UI units)
+WS_GAUGE_END = 2.86     # icons further than this from its middle (its own units) were off screen
+WS_GAUGE_FADE = 0.12    # ...and fade out over this distance before it
+WS_GAUGE_PANEL = (0.05, 0.22, 0.13, 10, 0.034)   # the dark panel: beyond the straight side, on the icons'
+                                                 # side, soft rim, layers, alpha of each layer
+WS_GAUGE_RAIL = (0.014, (0.93, 0.93, 0.97), 0.9)   # the rail: width, colour, alpha
+WS_GAUGE_EDGE = 'btlTimeslider_adjust_gauge0'    # the party's ribbon: its left side is the straight side
+WS_GAUGE_CAP = 'btlTimeslider_adjust_frame2'     # the cap of the enemies' end (the top)
+_ws_gauge = {}          # the gauge's own sprites (this scene's): [(sprite, alpha)]
+
+
+def ws_gauge_sprites(x0, tip):
+    # Behind the bar: the panel (black layers, each a little smaller than the one before and with its
+    # corners cut, so its rim is soft) and the rail (a thin light line along the straight side, from tip
+    # to tip). Each layer has its own depth: sprites at one depth hide each other.
+    import mvge
+    import vmath
+    from battle_define import BATTLE_UI_SHOWCASE_NAME
+    out = []
+
+    def add(name, w, h, x, z, rgb, a):
+        s = mvge.getSprite('m72_ws_gauge_' + name, w=w, h=h, AlphaValue=a, BlendEnable=True)
+        s.setDiffuseColor(vmath.vec3(rgb[0], rgb[1], rgb[2]))
+        s.setAlpha(0.0)
+        s.setPosition(vmath.vec3(x, 0.0, z))
+        out.append((s, a))
+
+    left, right, soft, n, a = WS_GAUGE_PANEL
+    black = (0.0, 0.0, 0.0)
+    for i in range(n):
+        e = soft * (1.0 - i / float(n - 1))
+        c = 0.04 + 0.7 * e
+        xa, xb, hh, z = x0 - left - e, x0 + right + e, tip + e, -0.9 + 0.05 * i
+        add('%d_m' % i, xb - xa - 2 * c, 2 * hh, (xa + xb) / 2.0, z, black, a)
+        add('%d_l' % i, c, 2 * (hh - c), xa + c / 2.0, z, black, a)
+        add('%d_r' % i, c, 2 * (hh - c), xb - c / 2.0, z, black, a)
+    w, rgb, a = WS_GAUGE_RAIL
+    add('rail', w, 2 * tip, x0 - w / 2.0, -0.2, rgb, a)
+    sc = mvge.getShowcase(BATTLE_UI_SHOWCASE_NAME)
+    for s, a in out:
+        sc.setFigure(s)
+    return out
+
+
+def ws_gauge_setup(self):
+    # The whole figure is moved and made smaller (not its frame joint: the icons hang from its joints
+    # and follow either way, but the chain icons are placed with the joints' own positions).
+    import vmath
+    g = ws_geo()
+    k = WS_GAUGE_SIZE
+    fig = self.getFigure()
+    edge = (fig.getLocalPosition('btlTimeslider').getX() + fig.getLocalPosition(WS_GAUGE_EDGE).getX() +
+            fig.getMeshAABBox(WS_GAUGE_EDGE).getMinEdge().getX())
+    tip = (fig.getLocalPosition(WS_GAUGE_CAP).getY() + fig.getMeshAABBox(WS_GAUGE_CAP).getMaxEdge().getY()) * k
+    x0 = max(-g['col'] - WS_GAUGE_OUT, -g['half'] + WS_GAUGE_PANEL[0] + WS_GAUGE_PANEL[2])
+    px = x0 - k * edge
+    fig.setScale(vmath.vec3(k, k, 1.0))
+    fig.setPosition(vmath.vec3(px, 0.0, 0.0))
+    if 'sprites' not in _ws_gauge:
+        _ws_gauge['sprites'] = ws_gauge_sprites(x0, tip)
+        self.resetShowcase()   # the bar and its icons after them, as the game orders them
+    self._m72_ws = {'k': k, 'px': px, 'alpha': None}
+    ws_gauge_alpha(self)
+
+
+def ws_gauge_alpha(self):
+    # The panel and the rail show as much as the bar does.
+    st = getattr(self, '_m72_ws', None)
+    if st is None:
+        return
+    a = self.getFigure().getAlpha()
+    if a != st['alpha']:
+        st['alpha'] = a
+        for s, base in _ws_gauge.get('sprites', ()):
+            s.setAlpha(base * a)
+
+
+def ws_gauge_items(self):
+    # Icons past the bar's ends: at full size those places are beyond the top and the bottom of the
+    # screen (icons wait there and slide in when the turn's rows move up). Now they are in view, so an
+    # icon fades out as it gets there.
+    st = getattr(self, '_m72_ws', None)
+    if st is None or not self.bAlpha:
+        return
+    k = st['k']
+    end, ramp, ui = WS_GAUGE_END * k, WS_GAUGE_FADE * k, self.getFigure().getAlpha()
+    for team in (0, 1):
+        for items in [self.itemList_dict[team]] + self.chainItemList_dict[team]:
+            for item in items:
+                if not item['enable']:
+                    continue
+                f = item['menu'].getFigure()
+                v = (end - abs(f.getJointWorldTransform('btlTsitem').getTranslation().getY())) / ramp
+                want = ui * (0.0 if v <= 0 else 1.0 if v >= 1 else v)
+                if abs(f.getAlpha() - want) > 1e-4:
+                    f.setAlpha(want)
+
+
+def ws_gauge_chain(self):
+    # Chain icons are not hung from a slot: the game gives them a place and a size of their own, worked
+    # out from the joints' own positions (in the figure's space, as if the figure were where it was and
+    # full size). Those are carried over to where the figure is now. Only chain icons have a place of
+    # their own; a place or size that is not the one set here is a new one from the game.
+    st = getattr(self, '_m72_ws', None)
+    if st is None:
+        return
+    import vmath
+    k, px, seen = st['k'], st['px'], st.setdefault('chain', {})
+    for team in (0, 1):
+        for items in [self.itemList_dict[team]] + self.chainItemList_dict[team]:
+            for item in items:
+                f = item['menu'].getFigure()
+                p = f.getPosition()
+                x, y = p.getX(), p.getY()
+                if x == 0.0 and y == 0.0:
+                    if seen:
+                        seen.pop(id(item), None)
+                    continue
+                rec = seen.get(id(item))
+                if rec is None:
+                    rec = seen[id(item)] = [None, None, None]
+                if rec[0] is None or abs(x - rec[0]) > 1e-5 or abs(y - rec[1]) > 1e-5:
+                    rec[0], rec[1] = k * x + px, k * y
+                    f.setPosition(vmath.vec3(rec[0], rec[1], p.getZ()))
+                c = f.getScale().getX()
+                if rec[2] is None or abs(c - rec[2]) > 1e-5:
+                    rec[2] = c * k
+                    f.setScale(vmath.vec3(rec[2], rec[2], rec[2]))
+
+
+def patch_time_slider(mod):
+    cls = getattr(mod, 'BattleTimeSlider', None)
+    if cls is None:
+        return False
+    if getattr(cls, '_m72_patched', False):
+        return True
+    orig_initialize, orig_disp, orig_update = cls.initialize, cls.updateDisp, cls.update
+    orig_close, orig_icon_pos, orig_ui_alpha = cls.close, cls.getIconPos, cls.setUIAlpha
+
+    def guarded(what, fn, self):
+        try:
+            fn(self)
+        except Exception as e:
+            if not _ws_gauge.get('failed'):
+                _ws_gauge['failed'] = True
+                log('widescreen: turn-order gauge: %s: %r' % (what, e))
+
+    def initialize(self, *args, **kwargs):
+        rv = orig_initialize(self, *args, **kwargs)
+        if widescreen():
+            guarded('setup', ws_gauge_setup, self)
+        return rv
+
+    def updateDisp(self, *args, **kwargs):
+        rv = orig_disp(self, *args, **kwargs)
+        guarded('chain icons', ws_gauge_chain, self)
+        guarded('icons', ws_gauge_items, self)
+        return rv
+
+    def update(self, *args, **kwargs):
+        rv = orig_update(self, *args, **kwargs)
+        guarded('alpha', ws_gauge_alpha, self)
+        guarded('chain icons', ws_gauge_chain, self)
+        guarded('icons', ws_gauge_items, self)
+        return rv
+
+    def setUIAlpha(self, *args, **kwargs):
+        rv = orig_ui_alpha(self, *args, **kwargs)
+        guarded('alpha', ws_gauge_alpha, self)
+        guarded('icons', ws_gauge_items, self)
+        return rv
+
+    def close(self, *args, **kwargs):
+        st = getattr(self, '_m72_ws', None)
+        if st is not None:
+            st['alpha'] = 0.0
+            for s, base in _ws_gauge.get('sprites', ()):
+                s.setAlpha(0.0)
+        return orig_close(self, *args, **kwargs)
+
+    def getIconPos(self, *args, **kwargs):
+        # (where the chain effect appears: the middle of the bar, in the figure's own space)
+        pos = orig_icon_pos(self, *args, **kwargs)
+        st = getattr(self, '_m72_ws', None)
+        if st is not None:
+            pos.setX(pos.getX() * st['k'] + st['px'])
+            pos.setY(pos.getY() * st['k'])
+        return pos
+
+    cls.initialize = initialize
+    cls.updateDisp = updateDisp
+    cls.update = update
+    cls.setUIAlpha = setUIAlpha
+    cls.close = close
+    cls.getIconPos = getIconPos
+    cls._m72_patched = True
+    return True
+
+
 def ws_tick():
     # Every frame: drop the covers once the scene's UI manager exists (it adds them when it is
     # created), then keep the story scene's fades on its background.
@@ -1732,6 +2323,40 @@ def ws_tick():
     except Exception as e:
         _ws_err[0] = mgr   # stop for this scene
         log('widescreen: %r' % (e,))
+
+
+WS_BLACK = 'DB_EMBED/black'   # the game's plain dark layer (a 'blc' frame with a 'blc_black' plane)
+
+
+def patch_common_menu2(mod):
+    # Dark layers the scene makes itself (battles: CommonMenuReduce('...', 'DB_EMBED/black')) as wide
+    # as the screen: the game sizes them for the tablet's view, a square in the middle. Copies of the
+    # figure made later start out widened already (ws_menu_scan then leaves them).
+    cls = getattr(mod, 'CommonMenuReduce', None)
+    if cls is None or not hasattr(cls, 'addFrame'):
+        return False
+    if getattr(cls, '_m72_dark_layer', False):
+        return True
+    orig_init, orig_add = cls.__init__, cls.addFrame
+
+    def __init__(self, id, path, *args, **kwargs):
+        self._m72_path = path
+        return orig_init(self, id, path, *args, **kwargs)
+
+    def addFrame(self, *args, **kwargs):
+        result = orig_add(self, *args, **kwargs)
+        if getattr(self, '_m72_path', None) == WS_BLACK and getattr(self, 'figure', None) is not None:
+            try:
+                if widescreen():
+                    ws_menu_scan(self, ws_geo())
+            except Exception as e:
+                log('widescreen: dark layer: %r' % (e,))
+        return result
+
+    cls.__init__ = __init__
+    cls.addFrame = addFrame
+    cls._m72_dark_layer = True
+    return True
 
 
 # ---- 13. Events in story order (Settings > Gameplay, off by default). The event list (base camp >
@@ -1966,6 +2591,7 @@ def patch_shop(mod):
         return n
 
     cls.getPossessionItemNum = getPossessionItemNum
+    cls._m72_patched = True               # before the import below: importing scans the targets again
     import user_data
     ud = user_data.UserData
     if not getattr(ud.addItem_uniqueID, '_m72_sopia', False):
@@ -1979,28 +2605,192 @@ def patch_shop(mod):
 
         addItem_uniqueID._m72_sopia = True
         ud.addItem_uniqueID = addItem_uniqueID
+    return True
+
+
+# ---- 16. No Gacha Popups (Settings > Gameplay, off by default). Two kinds of nag go away:
+# - Badges: the small red marks that say "something to look at here" (footer: power up, shop; status
+#   bar: presents, missions; base camp buttons, summon tabs, options, codex rows, ...). Each one is a
+#   menu part named "...badge..." or "...bdge..." that the game shows through CommonMenuReduce.setVisible
+#   (single parts) or setListContent (list rows); with the option on, showing one keeps it hidden.
+#   Badges already on screen go when the screen next refreshes them (or the next screen).
+# - First-time tutorial popups (FieldUI_Leading, ui 'leading': "X is now open!", how-to slides, the
+#   guide characters' explanations, the store review request): each one closes on its first update as
+#   if read to the end, so the game marks it seen (when the caller asks for that) and carries on as
+#   after the last tap. Popups with a choice ("go there now" / "later", "OK" / "cancel") take the
+#   second answer. The opening tutorial's pointing marker and forced steps stay (not popups), and the
+#   Options tutorial list (gk_tutorial_replay_text_data) still shows them, as the player asks for it.
+REPLAY_TABLE = 'gk_tutorial_replay_text_data'
+
+
+def no_popups():
+    return option('no_gacha_popups', False)
+
+
+def is_badge(name):
+    if not isinstance(name, basestring):
+        return False
+    n = name.lower()
+    return 'badge' in n or 'bdge' in n
+
+
+def patch_badges(mod):
+    cls = getattr(mod, 'CommonMenuReduce', None)
+    if cls is None or not hasattr(cls, 'setListContent'):
+        return False
+    if getattr(cls, '_m72_badges', False):
+        return True
+    orig_visible, orig_list = cls.setVisible, cls.setListContent
+
+    def setVisible(self, name, visible, *args, **kwargs):
+        if visible and is_badge(name) and no_popups():
+            visible = False
+        return orig_visible(self, name, visible, *args, **kwargs)
+
+    def setListContent(self, name, id, content, visible, *args, **kwargs):
+        if visible and no_popups():
+            shown = [k for k, v in visible.items() if v and is_badge(k)]
+            if shown:
+                visible = dict(visible)
+                for k in shown:
+                    visible[k] = False
+        return orig_list(self, name, id, content, visible, *args, **kwargs)
+
+    cls.setVisible = setVisible
+    cls.setListContent = setListContent
+    cls._m72_badges = True
+    return True
+
+
+def patch_menus(mod):
+    # CommonMenu2 carries two patches: widescreen dark layers (12) and badges (16).
+    layers = patch_common_menu2(mod)
+    badges = patch_badges(mod)
+    return layers and badges
+
+
+def skip_leading(ui, kwargs):
+    # The game's own "nothing to show" path of FieldUI_Leading.setUp, except that the popup counts as
+    # open until its next update(), which closes it the usual way (game flag set and saved when the
+    # caller asks for it, the caller's closed-callback, the back button handed back). Callers that wait
+    # for it to close before opening the next tutorial still do.
+    import mvge
+    from database import GK_RUNSQL
+    tutoid = kwargs['tutoid']
+    rows = GK_RUNSQL(kwargs.get('table_name', 'gk_tutorial_text_data'),
+                     where={'flag=': tutoid, 'part=': kwargs.get('part', 0)})
+    if not rows:
+        return False                      # nothing to show anyway: left to the game
+    choice = False
+    for row in rows.itervalues():
+        for line in (row.get('button') or '').splitlines():
+            if line.startswith('2='):
+                choice = True
+    ui.tutodata = []
+    ui.tuto = {'flag': tutoid}
+    ui.isendsave = kwargs.get('isendtuto', True)
+    ui.isendtuto = True if choice else kwargs.get('isend', True)   # button 2 sets it the same way
+    ui.save_upload = kwargs.get('save_upload', True)
+    ui.open_func = None
+    ui.istalk_right = kwargs.get('istalk_right', True)
+    ui.tutotalkdata = None
+    ui.check_open_ui = None
+    ui.wait_timer = 0.0
+    ui.end = True
+    ui.androidCallback = mvge.getBackCallback()
+    mvge.setBackCallback(None, None)
+    ui.exclusive = True
+    log('no gacha popups: skipped tutorial %r part %r%s' % (tutoid, kwargs.get('part', 0),
+                                                           ' (answered "later")' if choice else ''))
+    return True
+
+
+def patch_leading(mod):
+    cls = getattr(mod, 'FieldUI_Leading', None)
+    if cls is None:
+        return False                      # still importing
+    if getattr(cls, '_m72_patched', False):
+        return True
+    orig_setUp = cls.setUp
+
+    def setUp(self, *args, **kwargs):
+        try:
+            if 'tutoid' in kwargs and kwargs.get('table_name') != REPLAY_TABLE and no_popups() \
+                    and skip_leading(self, kwargs):
+                return None
+        except Exception as e:
+            log('no gacha popups: tutorial %r: %r' % (kwargs.get('tutoid'), e))
+        return orig_setUp(self, *args, **kwargs)
+
+    cls.setUp = setUp
     cls._m72_patched = True
+    return True
+
+
+# ---- 17. The game can wipe its save data itself (title screen > data recovery, System > delete
+# account; a new game's first start does it too). What the patches remember about the save that is
+# gone - the levels units had before a max switch, the free pulls taken - must go with it, or the next
+# save would be given another save's unit levels and would be missing pulls.
+def patch_common_def(mod):
+    orig = getattr(mod, 'clearUserData', None)
+    if orig is None:
+        return False                      # still importing
+    if getattr(orig, '_m72', False):
+        return True
+
+    def clearUserData(*args, **kwargs):
+        result = orig(*args, **kwargs)
+        try:
+            had = read_state(MX_STATE), read_state(NRG_STATE)
+            _mx[0] = None
+            if had[0].get('all') == '1' or [k for k in had[0] if k[:1] == 'u']:
+                write_state(MX_STATE, 'all=0\n')
+            if had[1].get('used', '0') != '0':
+                write_state(NRG_STATE, 'used=0\n')
+            log('the game cleared its save data: max-level switches and free pulls start afresh')
+        except Exception as e:
+            log('clear user data: %r' % (e,))
+        return result
+
+    clearUserData._m72 = True
+    mod.clearUserData = clearUserData
     return True
 
 
 TARGETS = {'ui_manager': patch_ui_manager, 'user_data': patch_user_data, 'mvge': patch_mvge,
            'ui_field_gacha': patch_gacha_ui, 'network': patch_network, 'battle_unit_manager': patch_battle_units,
-           'common_def': patch_common_def, 'database': patch_database, 'battle_main': patch_battle_main,
+           'database': patch_database, 'battle_main': patch_battle_main,
            '__main__': patch_battle_main, 'ui_powerup_list': patch_powerup_list,
-           'ui_quest_special_event002': patch_event_story, 'ui_field_shop': patch_shop}
+           'ui_quest_special_event002': patch_event_story, 'ui_field_shop': patch_shop,
+           'CommonMenu2': patch_menus, 'battle_menu_time_slider': patch_time_slider,
+           'ui_leading': patch_leading, 'common_def': patch_common_def}
 _done = {}
+_scanning = [False, False]                # a scan is running; another one was asked for meanwhile
 
 
 def scan():
-    for name, fn in TARGETS.items():
-        mod = sys.modules.get(name)
-        if mod is None or _done.get(name) is mod:
-            continue
-        try:
-            if fn(mod):
-                _done[name] = mod
-        except Exception as e:
-            log('patching %s failed: %r' % (name, e))
+    # A patch function may import a target module itself, which asks for a scan from inside this one:
+    # that scan waits until this one is through (a patch must never run inside itself).
+    if _scanning[0]:
+        _scanning[1] = True
+        return
+    _scanning[0] = True
+    try:
+        for _ in xrange(8):
+            _scanning[1] = False
+            for name, fn in TARGETS.items():
+                mod = sys.modules.get(name)
+                if mod is None or _done.get(name) is mod:
+                    continue
+                try:
+                    if fn(mod):
+                        _done[name] = mod
+                except Exception as e:
+                    log('patching %s failed: %r' % (name, e))
+            if not _scanning[1]:
+                break
+    finally:
+        _scanning[0] = False
 
 
 _orig_import = __builtin__.__import__

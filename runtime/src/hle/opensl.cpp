@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -83,6 +84,7 @@ struct Player {
     std::int16_t rate_permille = 1000;
     std::uint64_t played_bytes = 0;    // for GetPosition
     std::uint64_t gen = 0;             // bumped by Clear / stop: callbacks collected before are dropped
+    bool in_callback = false;          // the game's buffer callback for this player is running
 };
 
 struct Object {
@@ -92,7 +94,8 @@ struct Object {
 };
 
 std::recursive_mutex g_mu;          // all state; callbacks run without it (see callback_thread)
-std::recursive_mutex g_cb_mu;       // held while a game callback runs; Destroy waits on it
+std::condition_variable_any g_cb_cv;   // a player's callback returned (in_callback is false again)
+thread_local bool t_callback_thread = false;
 std::unordered_map<std::string, gaddr> g_vtables;
 std::unordered_map<gaddr, std::shared_ptr<Object>> g_objects;   // object cell -> object
 std::unordered_map<gaddr, std::pair<gaddr, std::string>> g_cells;   // interface cell -> (object cell, itf)
@@ -180,6 +183,11 @@ void bind(Player& p, bool on) {
 std::uint64_t consumed(const Player& p) {
     if (p.stream) {
         const int q = SDL_GetAudioStreamQueued(p.stream);
+        // While it resamples (a 22 or 44 kHz sound on a 48 kHz device), SDL keeps the last few frames
+        // back as look-ahead until more data arrives, so the queue never empties by itself: once the
+        // stream has nothing more to hand out, everything the game queued has been played. Without
+        // this the last buffer never finished - no "done" callback for effects, no end of a voice.
+        if (q > 0 && SDL_GetAudioStreamAvailable(p.stream) <= 0) return p.put;
         return p.put - static_cast<std::uint64_t>(std::max(q, 0));
     }
     std::uint64_t c = p.consumed_base;
@@ -197,12 +205,22 @@ void set_state(Player& p, std::uint32_t st) {
     bind(p, st == kPlaying);
 }
 
+// Like OpenSL: Destroy, stopping and Clear return only once the player's own callback is not running
+// (and none starts afterwards: the caller has bumped the player's generation or stopped it). Only the
+// player's own: one global wait made every Destroy wait for any other sound's callback, which can be
+// blocked on the game's sound lock that the destroying thread holds.
+void wait_for_callback(std::unique_lock<std::recursive_mutex>& lk, const std::shared_ptr<Player>& p) {
+    if (!p || t_callback_thread) return;   // (a callback may stop or clear its own player)
+    g_cb_cv.wait(lk, [&] { return !p->in_callback; });
+}
+
 // Retires finished buffers and runs the game's buffer-queue callbacks (Android's audio thread does
-// the same). Callbacks run without g_mu held (they usually Enqueue the next buffer), but with g_cb_mu:
-// like OpenSL, no callback runs for a buffer the game has cleared or a player it stopped or
-// destroyed - the game decodes its next Ogg chunk inside the callback, with no lock of its own, and
-// frees the decoder right after stopping a stream.
+// the same). Callbacks run without g_mu held (they usually Enqueue the next buffer). Like OpenSL, no
+// callback runs for a buffer the game has cleared or a player it stopped or destroyed - the game
+// decodes its next Ogg chunk inside the callback, with no lock of its own, and frees the decoder
+// right after stopping a stream (see wait_for_callback).
 void callback_thread() {
+    t_callback_thread = true;
     attach_guest_thread("OpenSL callbacks", 1 << 20);
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -224,15 +242,21 @@ void callback_thread() {
                 }
             }
         }
-        if (calls.empty()) continue;
-        std::lock_guard cb_lk(g_cb_mu);
         for (auto& c : calls) {
+            std::shared_ptr<Player> p;
             {
                 std::lock_guard lk(g_mu);
-                auto p = c.p.lock();
+                p = c.p.lock();
                 if (!p || p->gen != c.gen || p->state != kPlaying) continue;   // destroyed, cleared or stopped meanwhile
+                p->in_callback = true;
+                if (g_trace) LOG_I("SL player %d: buffer played (callback; %zu more queued)", p->id, p->pending.size());
             }
             guest_call(c.cb, {c.caller, c.ctx});
+            {
+                std::lock_guard lk(g_mu);
+                p->in_callback = false;
+            }
+            g_cb_cv.notify_all();
         }
     }
 }
@@ -266,9 +290,10 @@ void bq_enqueue(CallCtx& c) {
     c.ret(0);
 }
 void bq_clear(CallCtx& c) {
-    std::lock_guard cb_lk(g_cb_mu);   // a callback in progress finishes first
-    std::lock_guard lk(g_mu);
+    std::unique_lock lk(g_mu);
     if (auto p = player_of(c.x(0))) {
+        ++p->gen;                     // callbacks collected for the old buffers are dropped
+        wait_for_callback(lk, p);     // one in progress finishes first
         if (p->stream) SDL_ClearAudioStream(p->stream);
         p->pending.clear();
         ++p->gen;
@@ -335,10 +360,16 @@ HLE_NAMED(sl_obj_GetInterface, "SL::OBJECT::GetInterface") {
     c.ret(0);
 }
 HLE_NAMED(sl_obj_Destroy, "SL::OBJECT::Destroy") {
-    std::lock_guard cb_lk(g_cb_mu);   // never while one of its callbacks runs
-    std::lock_guard lk(g_mu);
+    std::unique_lock lk(g_mu);
     auto it = g_objects.find(c.x(0));
     if (it == g_objects.end()) return;
+    if (std::shared_ptr<Player> p = it->second->player) {   // never while one of its callbacks runs
+        ++p->gen;
+        set_state(*p, kStopped);
+        wait_for_callback(lk, p);
+        it = g_objects.find(c.x(0));   // (the lock was released while waiting)
+        if (it == g_objects.end()) return;
+    }
     if (auto& p = it->second->player; p && p->stream) {
         SDL_DestroyAudioStream(p->stream);   // also unbinds
         p->stream = nullptr;
@@ -382,13 +413,13 @@ HLE_NAMED(sl_eng_CreateAudioPlayer, "SL::SL_IID_ENGINE::CreateAudioPlayer") {
 
 // ---- play
 HLE_NAMED(sl_play_SetPlayState, "SL::SL_IID_PLAY::SetPlayState") {
-    std::lock_guard cb_lk(g_cb_mu);
-    std::lock_guard lk(g_mu);
+    std::unique_lock lk(g_mu);
     if (auto p = player_of(c.x(0))) {
         const auto st = static_cast<std::uint32_t>(c.x(1));
         if (g_trace) LOG_I("SL player %d: state %u", p->id, st);
         if (st != kPlaying) ++p->gen;
         set_state(*p, st);
+        if (st != kPlaying) wait_for_callback(lk, p);   // stopped: its callback is over when this returns
     }
     c.ret(0);
 }
