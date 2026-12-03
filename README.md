@@ -7,10 +7,7 @@ Users will need to provide their own Megido game data.
 
 ## Download
 
-Get the latest version from the [Releases](../../releases/latest) page:
-
-* **Windows:** `Megido72-PC-<version>-windows-x64.zip`
-* **Linux:** `Megido72-PC-<version>-linux-x64.tar.gz`
+You can get the latest version from the [Releases](../../releases/latest) page.
 
 ## What you need
 
