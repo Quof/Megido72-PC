@@ -131,6 +131,8 @@ m72host.log (in this folder) records what happened; include it if you report a p
 
 LICENSES
 --------
+Megido 72 for PC is free software under the GNU General Public License v3.0
+(LICENSES/Megido72-PC_GPL-3.0.txt). Its source code: https://github.com/Quof/Megido72-PC
 This program includes third-party software (SDL, FFmpeg, dynarmic and others) and the M PLUS 1p
 font; see the LICENSES folder. FFmpeg is included as separate shared libraries (lib/) under the
 LGPL.

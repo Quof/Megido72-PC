@@ -48,6 +48,7 @@ LICENSES = {   # file in LICENSES/ -> source
     "boost.txt": os.path.join(ROOT, "tools", "boost", "boost-1.92.0", "LICENSE_1_0.txt"),
     "miniz.txt": os.path.join(TP, "miniz", "LICENSE"),
     "M_PLUS_1p_OFL.txt": os.path.join(RT, "assets", "ui_font_OFL.txt"),
+    "Megido72-PC_GPL-3.0.txt": os.path.join(ROOT, "LICENSE"),   # this program itself
 }
 
 

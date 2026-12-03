@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(m72host VERSION 0.4.4 LANGUAGES C CXX)
+project(m72host VERSION 0.4.5 LANGUAGES C CXX)
 
 # m72host — native Windows/Linux runtime for Megido 72 (offline build 2.0.1).
 # Runs the game's original ARM64 libgk.so under dynarmic (ARM64 -> x86-64 JIT) and implements every
