@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 
+#include "app/lang.h"
 #include "core/log.h"
 #include "hle/egl_gles.h"
 #include "hle/java_android.h"
@@ -17,6 +18,8 @@ namespace m72::ui::launcher {
 
 namespace {
 using Img = std::vector<std::uint8_t>;
+using app::lang::tr;
+using app::lang::trf;
 using app::slots::Slot;
 
 constexpr std::uint32_t kTop = 0x21173A, kBottom = 0x0A0710, kGold = 0xB08D57, kTitle = 0xE8C98A, kText = 0xC8BDD8,
@@ -96,7 +99,15 @@ struct Canvas {
                     ++end;
                 }
                 std::size_t cut = end;
-                if (end < cps.size() && last_space != std::string::npos && last_space > start) cut = last_space;
+                if (end < cps.size() && last_space != std::string::npos && last_space > start) {
+                    cut = last_space;
+                } else {   // between characters: closing punctuation stays on the line (、。」 etc.)
+                    static const std::u32string kClosing = U"、。，．・：；？！ー"
+                                                           U"」』）】〉》ぁぃぅぇ"
+                                                           U"ぉっゃゅょァィゥェォ"
+                                                           U"ッャュョ…,.:;!?)";
+                    while (cut < cps.size() && kClosing.find(static_cast<char32_t>(cps[cut])) != std::u32string::npos) ++cut;
+                }
                 out.push_back(java::utf8_encode(std::vector<std::uint32_t>(cps.begin() + static_cast<std::ptrdiff_t>(start),
                                                                            cps.begin() + static_cast<std::ptrdiff_t>(cut))));
                 start = cut;
@@ -143,7 +154,7 @@ Canvas make_canvas() {
 // The game's name at the top of every screen.
 void draw_title(Canvas& c, float y = 150) {
     c.center(360, y, 92, kGameTitle, kTitle);
-    c.center(360, y + 120, 26, "Megido 72 for PC", kDim);
+    c.center(360, y + 120, 26, tr("Megido 72 for PC"), kDim);
     c.fill(200, y + 180, 520, y + 182, kGold);
 }
 
@@ -206,6 +217,7 @@ bool frame(bool& dirty, const std::function<void()>& draw, const std::function<v
         } else if (s == "key:back") on_key(4);
         else if (s == "key:enter") on_key(66);
         else if (s == "menu") ui::settings_menu::toggle();
+        else if (std::sscanf(s.c_str(), "mouse:%f:%f", &x, &y) == 2) window::set_test_mouse(x, y);   // window pixels
         else if (std::sscanf(s.c_str(), "click:%f:%f", &x, &y) == 2) {   // window pixels (Settings menu)
             ui::settings_menu::on_click(0, x, y);
             ui::settings_menu::on_click(1, x, y);
@@ -216,8 +228,10 @@ bool frame(bool& dirty, const std::function<void()>& draw, const std::function<v
         }
     }
     const window::Rect lb = window::letterbox_pixels();
-    if (lb.w != last.w || lb.h != last.h) {
+    static unsigned lang = app::lang::generation();
+    if (lb.w != last.w || lb.h != last.h || app::lang::generation() != lang) {
         last = lb;
+        lang = app::lang::generation();
         dirty = true;
     }
     if (dirty && !done()) draw();
@@ -275,16 +289,16 @@ void button(Canvas& c, std::vector<Hit>& hits, float x0, float y0, float x1, flo
 void render_home(Canvas& c, State& st) {
     draw_title(c);
     const int n = static_cast<int>(st.slots.size());
-    button(c, st.hits, 100, 500, 620, 630, "Start new save", "A new game from the prologue", kNew);
-    std::string sub = n == 0 ? "No saves yet" : n == 1 ? "1 save" : std::to_string(n) + " saves";
-    if (!st.slots.empty()) sub += "  \xC2\xB7  last: " + st.slots.front().label;
-    button(c, st.hits, 100, 670, 620, 800, "Select existing save", sub, kSelect, n > 0);
-    button(c, st.hits, 230, 1060, 490, 1140, "Quit", "", kQuit);
-    c.center(360, 1200, 20, "F1: Settings (import save data)     F11: Fullscreen", kDim);
+    button(c, st.hits, 100, 500, 620, 630, tr("Start new save"), tr("A new game from the prologue"), kNew);
+    std::string sub = n == 0 ? tr("No saves yet") : n == 1 ? tr("1 save") : trf("{0} saves", {std::to_string(n)});
+    if (!st.slots.empty()) sub = trf("{0}  \xC2\xB7  last: {1}", {sub, app::slots::shown_label(st.slots.front().label)});
+    button(c, st.hits, 100, 670, 620, 800, tr("Select existing save"), sub, kSelect, n > 0);
+    button(c, st.hits, 230, 1060, 490, 1140, tr("Quit"), "", kQuit);
+    c.center(360, 1200, 20, tr("F1: Settings (import save data)     F11: Fullscreen"), kDim);
 }
 
 void render_select(Canvas& c, State& st) {
-    c.center(360, 50, 44, "Select a save", kTitle);
+    c.center(360, 50, 44, tr("Select a save"), kTitle);
     const int rows = static_cast<int>(st.slots.size());
     const int pages = std::max(1, (rows + kPerPage - 1) / kPerPage);
     for (int i = 0; i < kPerPage; ++i) {
@@ -293,26 +307,27 @@ void render_select(Canvas& c, State& st) {
         const float y0 = 130 + static_cast<float>(i) * 176, y1 = y0 + 162;
         const Slot& s = st.slots[static_cast<std::size_t>(idx)];
         c.box(40, y0, 680, y1, kGold, kButton, 2);
-        c.text(64, y0 + 18, 32, c.fit(32, s.label, 330), kTextOn);
-        c.text(64 + std::min(330.0f, c.measure(32, s.label)) + 16, y0 + 26, 22, s.imported ? "from phone" : "new game", kDim);
-        std::string who = s.player.empty() ? "No progress recorded yet" : s.player;
-        if (s.rank > 0) who += "    Rank " + std::to_string(s.rank);
+        const std::string label = app::slots::shown_label(s.label);
+        c.text(64, y0 + 18, 32, c.fit(32, label, 330), kTextOn);
+        c.text(64 + std::min(330.0f, c.measure(32, label)) + 16, y0 + 26, 22, tr(s.imported ? "from phone" : "new game"), kDim);
+        std::string who = s.player.empty() ? tr("No progress recorded yet") : s.player;
+        if (s.rank > 0) who = trf("{0}    Rank {1}", {who, std::to_string(s.rank)});
         c.text(64, y0 + 66, 26, c.fit(26, who, 470), kText);
-        c.text(64, y0 + 112, 22, "Last played " + app::slots::format_time(s.last_played), kDim);
+        c.text(64, y0 + 112, 22, trf("Last played {0}", {app::slots::format_time(s.last_played)}), kDim);
         st.hits.push_back({40, y0, 680, y1, kPlay, idx});
         // delete button (later hits win over the row)
         const float bx0 = 552, bx1 = 664, by0 = y0 + 50, by1 = y0 + 112;
         c.box(bx0, by0, bx1, by1, kRed, kButton, 2);
-        c.center((bx0 + bx1) / 2, by0 + 17, 24, "Delete", kRedText);
+        c.center((bx0 + bx1) / 2, by0 + 17, 24, tr("Delete"), kRedText);
         st.hits.push_back({bx0, by0, bx1, by1, kDelete, idx});
     }
     if (pages > 1) {
         const float y0 = 1018, y1 = 1084;
-        if (st.page > 0) button(c, st.hits, 40, y0, 220, y1, "< Prev", "", kPrev);
-        if (st.page + 1 < pages) button(c, st.hits, 500, y0, 680, y1, "Next >", "", kNext);
-        c.center(360, y0 + 20, 26, "Page " + std::to_string(st.page + 1) + " / " + std::to_string(pages), kText);
+        if (st.page > 0) button(c, st.hits, 40, y0, 220, y1, tr("< Prev"), "", kPrev);
+        if (st.page + 1 < pages) button(c, st.hits, 500, y0, 680, y1, tr("Next >"), "", kNext);
+        c.center(360, y0 + 20, 26, trf("Page {0} / {1}", {std::to_string(st.page + 1), std::to_string(pages)}), kText);
     }
-    button(c, st.hits, 230, 1120, 490, 1200, "Back", "", kBack);
+    button(c, st.hits, 230, 1120, 490, 1200, tr("Back"), "", kBack);
 }
 
 void render(State& st) {
@@ -334,20 +349,23 @@ void confirm_delete(State& st, int index) {
     if (index < 0 || index >= static_cast<int>(st.slots.size())) return;
     const Slot s = st.slots[static_cast<std::size_t>(index)];
     std::string who;
-    if (!s.player.empty()) who = " (" + s.player + (s.rank > 0 ? ", Rank " + std::to_string(s.rank) : "") + ")";
+    if (!s.player.empty())
+        who = s.rank > 0 ? trf(" ({0}, Rank {1})", {s.player, std::to_string(s.rank)}) : trf(" ({0})", {s.player});
+    const std::string label = app::slots::shown_label(s.label);
     Dialog d;
-    d.heading = "Delete save";
-    d.text = "Delete \"" + s.label + "\"" + who + "?\n\nThe save folder is moved to the " + kTrash + ".";
-    d.buttons = {"Delete", "Cancel"};
+    d.heading = tr("Delete save");
+    d.text = trf("Delete \"{0}\"{1}?\n\nThe save folder is moved to the {2}.", {label, who, tr(kTrash)});
+    d.buttons = {tr("Delete"), tr("Cancel")};
     d.danger = true;
     if (ask(d) != 0) {
         st.dirty = true;
         return;
     }
     if (!app::slots::remove(s, false)) {
-        d.text = "\"" + s.label + "\" could not be moved to the " + kTrash + ".\n\nDelete it permanently?";
-        d.buttons = {"Delete permanently", "Cancel"};
-        if (ask(d) == 0 && !app::slots::remove(s, true)) ask({"Delete save", "The save could not be deleted.", {}, {"OK"}});
+        d.text = trf("\"{0}\" could not be moved to the {1}.\n\nDelete it permanently?", {label, tr(kTrash)});
+        d.buttons = {tr("Delete permanently"), tr("Cancel")};
+        if (ask(d) == 0 && !app::slots::remove(s, true))
+            ask({tr("Delete save"), tr("The save could not be deleted."), {}, {tr("OK")}});
     }
     reload(st);
 }
@@ -428,11 +446,22 @@ Result run(const Options& o) {
 }
 
 int ask(const Dialog& d) {
+    return ask([&] { return d; });
+}
+
+int ask(const std::function<Dialog()>& make) {
+    Dialog d = make();
+    unsigned lang = app::lang::generation();
     std::vector<Hit> hits;
     bool dirty = true;
     int chosen = -2;
     const int n = static_cast<int>(d.buttons.size());
     auto draw = [&] {
+        if (app::lang::generation() != lang) {   // the language was changed in the Settings menu
+            lang = app::lang::generation();
+            Dialog again = make();
+            if (again.buttons.size() == d.buttons.size()) d = std::move(again);
+        }
         Canvas c = make_canvas();
         hits.clear();
         draw_title(c);

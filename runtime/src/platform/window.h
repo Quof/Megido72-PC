@@ -92,6 +92,10 @@ void stop_text_input();
 // Controller support: a virtual cursor in game coordinates. Left stick / D-pad move it, A taps (hold to
 // drag), B = Back, right stick swipes. Visible while a controller is the last-used input.
 bool controller_cursor(float* x, float* y, bool* pressed);
+// The mouse pointer in drawable pixels (main thread). False while it is outside the window.
+bool mouse_pixels(float* px, float* py);
+// Testing: mouse_pixels reports this position from now on (drawable pixels; negative = outside).
+void set_test_mouse(float px, float py);
 void set_cursor_speed(float game_pixels_per_second);   // default 900
 
 }  // namespace m72::window

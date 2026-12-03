@@ -60,6 +60,7 @@ Settings load_settings(const std::string& path) {
         else if (k == "render_scale") s.render_scale = v == "match" ? 0.0f : std::max(1.0f, std::min(3.0f, static_cast<float>(std::atof(v.c_str()))));
         else if (k == "screen") s.screen = v == "widescreen" ? Screen::Widescreen : v == "phone" ? Screen::Phone : Screen::Tablet;
         else if (k == "widescreen" && (v == "1" || v == "yes" || v == "true")) s.screen = Screen::Widescreen;   // older files
+        else if (k == "language") s.language = v == "japanese" || v == "ja" ? "japanese" : v == "english" || v == "en" ? "english" : "auto";
         else if (k == "no_random_gacha") s.no_random_gacha = !(v == "0" || v == "no" || v == "false");
         else if (k == "infinite_st") s.infinite_st = !(v == "0" || v == "no" || v == "false");
         else if (k == "hard_mode") s.hard_mode = v == "1" || v == "yes" || v == "true";
@@ -67,6 +68,7 @@ Settings load_settings(const std::string& path) {
         else if (k == "story_mode") s.story_mode = v == "1" || v == "yes" || v == "true";
         else if (k == "free_sopia_shop") s.free_sopia_shop = v == "1" || v == "yes" || v == "true";
         else if (k == "no_gacha_popups") s.no_gacha_popups = v == "1" || v == "yes" || v == "true";
+        else if (k == "hide_menu_button") s.hide_menu_button = v == "1" || v == "yes" || v == "true";
     }
     LOG_I("settings: %s", path.c_str());
     return s;
@@ -103,13 +105,16 @@ void save_settings(const std::string& path, const Settings& s) {
                  "fps = %s                  # 30 (original), 60, 120, or display (vsync at the display's refresh rate)\n"
                  "render_scale = %s         # match (draw at the on-screen size, sharpest text) or 1, 1.5, 2, 3 (x 720x1280); applies at start\n"
                  "screen = %s            # tablet (3:4, the game's tablet layout), phone (the original 720x1280), or\n"
-                 "                            # widescreen (beta: the game fills the whole window); applies at start\n",
+                 "                            # widescreen (beta: the game fills the whole window); applies at start\n"
+                 "language = %s            # this program's own screens: english, japanese, or auto (the system's\n"
+                 "                            # language); the game itself is always Japanese\n",
                  s.window_w, s.window_h, s.fullscreen ? "yes" : "no", s.native_scale ? "native" : "fit",
                  s.background.c_str(), s.volume, s.mute ? "yes" : "no",
                  s.cursor_speed == 0 ? "slow" : s.cursor_speed == 2 ? "fast" : "normal", s.msaa,
                  s.fps == 0 ? "display" : std::to_string(s.fps).c_str(),
                  s.render_scale <= 0 ? "match" : std::to_string(s.render_scale).substr(0, 3).c_str(),
-                 s.screen == Screen::Widescreen ? "widescreen" : s.screen == Screen::Phone ? "phone" : "tablet");
+                 s.screen == Screen::Widescreen ? "widescreen" : s.screen == Screen::Phone ? "phone" : "tablet",
+                 s.language == "japanese" || s.language == "english" ? s.language.c_str() : "auto");
     addf(f,
                  "# Test modes\n"
                  "no_random_gacha = %s      # one summon banner: a free 10-pull (3 new Megido + 7 orbs) per completed quest map area / event\n"
@@ -117,12 +122,13 @@ void save_settings(const std::string& path, const Settings& s) {
                  "hard_mode = %s             # No Overleveling Bosses: units above a quest's recommended level fight at it\n"
                  "event_order = %s      # story = events listed in the main story's timeline, each opening once the chapter it\n"
                  "                            # comes after is cleared (events already started stay open); original = the game's own\n"
-                 "story_mode = %s            # Story Mode: the quest map's story list has every main-story chapter (read ahead); game and save unchanged\n"
+                 "story_mode = %s            # Unlock Story Viewer: the quest map's story list has every main-story chapter (read ahead); game and save unchanged\n"
                  "free_sopia_shop = %s       # the Sopia shop (from the summon screen) takes no Sopia; prices stay on show\n"
-                 "no_gacha_popups = %s       # No Gacha Popups: no red badges on buttons, no first-time tutorial popups\n",
+                 "no_gacha_popups = %s       # No Gacha Popups: no red badges on buttons, no first-time tutorial popups\n"
+                 "hide_menu_button = %s      # the Settings menu button (top right) shows only while the mouse is near it\n",
                  s.no_random_gacha ? "yes" : "no", s.infinite_st ? "yes" : "no", s.hard_mode ? "yes" : "no",
                  s.story_event_order ? "story" : "original", s.story_mode ? "yes" : "no", s.free_sopia_shop ? "yes" : "no",
-                 s.no_gacha_popups ? "yes" : "no");
+                 s.no_gacha_popups ? "yes" : "no", s.hide_menu_button ? "yes" : "no");
     addf(f,
                  "# Your Megido 72 files when they are not next to the program (chosen on first start; empty = search\n"
                  "# the program's folder). game_package: the 2.0.1 XAPK / APKS / APKM, a merged APK, or split APKs\n"

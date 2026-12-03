@@ -133,8 +133,11 @@ build-win\m72host.exe --launcher           # launcher screen: new save / select 
 build-win\m72host.exe --profile sweep --fresh-save --background   # throwaway test save, no slot
 build-win\m72host.exe --new-game           # the old "newgame" folder, no slot
 ```
-The game is framed in a landscape window (default 1920×1080) over a background artwork.
-**Settings**: the ☰ button in the top-right corner (or F1) opens pages for Gameplay,
+The game is framed in a landscape window (default 1920×1080) over a background artwork: the story
+background `bg_e12` (a violet forest), read from the player's own data folder and dimmed
+(`src/app/game_art.cpp`; black until the data folder is known), so the program ships no game art.
+**Settings**: the ☰ button in the top-right corner (or F1) opens pages for Gameplay (Language and the
+test modes below),
 Graphics (window size presets 720p–4K, fullscreen, screen shape, fit vs native 1:1 game picture,
 render resolution (default 3×), anti-aliasing (default 4× MSAA), frame rate (default 60;
 30/120/display), background),
@@ -142,6 +145,25 @@ Sound (master volume, mute), Controls (controller cursor speed, key list), Saves
 change slot, new save, delete; import save data) and Cheats; they are saved in `settings.ini`. F11 / Alt+Enter = fullscreen. "Native" shows the game
 at its own size (960×1280 or 720×1280) with 1:1 pixels whenever the window is tall enough (e.g. the
 2560×1440 preset).
+
+**Gameplay > Hide settings menu button by default** (off by default; `hide_menu_button`; no
+explanation in the menu, at the user's request): the ☰ button is drawn only while the mouse is in the
+window's top-right area around it (`button_area` in `settings_menu.cpp`, checked in `tick`); a click
+on its spot opens the menu even while it is hidden, and F1 always works. Launcher scripts can place
+the mouse for tests: `mouse:X:Y` (window pixels, `-1:-1` = outside; `window::set_test_mouse`).
+
+**Gameplay > Language** (`language = english|japanese|auto`, default auto; `--language ...` for one
+run): English or 日本語 for the program's own screens: the Settings menu, the first-start setup and
+launcher screens, the file checks' messages and the "saving failed" message. The game itself is
+always Japanese. `auto` follows the system's display language (Windows: `GetUserDefaultUILanguage`;
+Linux: `LANGUAGE` / `LC_ALL` / `LC_MESSAGES` / `LANG`); picking one in the menu writes it to
+settings.ini and changes every open screen at once. The texts are written in English in the code and
+looked up in the table in `src/app/lang.cpp` (`tr`, `trf` with `{0}` places); the game patch's
+answers to the Cheats page stay English and are matched against the table's `{0}` patterns
+(`tr_message`). The program's own slot names ("Save 3", "Phone save") are translated when shown
+(`app::slots::shown_label`), never in `slot.ini`. Kanji in the table must be in the UI font: run
+`tools/scripts/make_ui_font.py tools/fonts_mplus1p/MPLUS1p-Bold.ttf` after adding new ones (it
+collects every kanji in `src/`).
 
 **Graphics > Screen shape** (`screen = tablet|phone|widescreen`, applies at the next start;
 `--screen ...` for one run, `--widescreen on|off` = widescreen / tablet; an old `widescreen = yes`
@@ -261,7 +283,8 @@ line still reads as widescreen):
   a unit is maxed by a switch, the evolution missions count it with the evolution it really has
   (their counters only go up). Not undone: anything the player does with a maxed unit (quests
   cleared, character stories opened). Not during battles (the command waits until the battle ends).
-- **Cheats > Enable Story Mode (Skips Gameplay)** (off by default): read the whole main story ahead.
+- **Cheats > Unlock Story Viewer** (off by default; `story_mode`; was "Enable Story Mode (Skips
+  Gameplay)"): "Unlocks the entire story for reading via the in-game story reader."
   The offline build's "story open" campaign unlocks all 12 main chapters in the quest map's own
   ストーリーを読む list ("開放中！" badge on the button); scenes play in the normal story player and
   return to the quest map. Nothing else changes: the game plays as usual and nothing is written to
@@ -305,6 +328,7 @@ window); started from a terminal it prints its log there too.
 | `src/app/android_app.*` | ANativeActivity + lifecycle on the main thread, frame/stop supervision, scripted taps |
 | `src/app/game_bridge.*` | the Settings menu's link to the game patch: test-mode options, Cheats commands and their answers, the unit list (files in the slot's save area) |
 | `src/app/game_files.*` | finding/checking the player's game (XAPK / APKS / APKM, merged or split APKs, by content) and data folder; unpacking a bundle's APKs to the cache |
+| `src/app/game_art.*` | the window background from the player's game files: MDB1 archive entry, doboz, PVR/ETC1 decode, the two upside-down strips of `bg_e12` joined into its 1355×512 panorama |
 | `src/app/save_slots.*` | save slots: folders + `slot.ini`, the save in use (`current.txt`), player name/rank from the game, migration of the old profiles, delete (Recycle Bin) |
 | `src/ui/launcher.*` | the program's own screens before the game starts (`gles::present_host`): first-start questions and messages (`ask`), progress, and the launcher shown with `--launcher` (start new save / select existing save / delete) |
 | `src/app/game_patches.*`, `patches/m72_patches.py` | game patches run inside the game's own Python (see below) |
@@ -312,7 +336,6 @@ window); started from a terminal it prints its log there too.
 | `src/platform/window_sdl.cpp` | SDL3 window, GLES context, letterbox, mouse/keyboard/controller input, text input/IME |
 | `src/ui/edit_box.*` | the game's text box (Android EditBoxActivity): host-drawn with the game font, keyboard/IME input |
 | `src/ui/settings_menu.*`, `src/app/settings.*` | the ☰ Settings menu (window pixels, drawn with the game font) and settings.ini |
-| `assets/background.jpg` | window background: original placeholder art from `tools/scripts/make_background.py` (copied next to the exe) |
 | `assets/icon.png`, `icon.ico`, `src/platform/win32/m72host.rc.in` | app icon (window title bar via SDL; exe icon + version info "メギド７２" via the Windows resource; `tools/scripts/make_icon.py` builds the .ico) |
 | `src/media/movie.*` | movies (Android MoviePlayer): FFmpeg decode, SDL audio, frames drawn over the game, holds the game thread like Android's pause |
 | `third_party/{miniz,stb}` | miniz 3.1.2 (MIT), stb_truetype @ 6b5799b (public domain/MIT) |

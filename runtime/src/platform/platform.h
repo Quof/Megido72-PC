@@ -20,6 +20,9 @@ std::string executable_dir();
 // Per-user data folder for this program when its own folder is read-only (UTF-8):
 // %APPDATA%\Megido72 on Windows, $XDG_DATA_HOME/megido72 (~/.local/share/megido72) on Linux.
 std::string user_data_dir();
+// The user's display language as a locale name ("ja-JP", "en-US", "ja_JP.UTF-8", ...; "" if unknown):
+// Windows' display language; elsewhere $LANGUAGE / $LC_ALL / $LC_MESSAGES / $LANG.
+std::string ui_language();
 // Windows: the program is a GUI app (no console window of its own); when started from a terminal,
 // print to that terminal. No-op elsewhere.
 void attach_parent_console();

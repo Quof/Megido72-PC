@@ -43,5 +43,8 @@ bool remove(const Slot& s, bool permanent);
 // Records that the slot is being played now.
 void mark_played(Slot& s);
 std::string format_time(std::int64_t unix_seconds);   // local "YYYY-MM-DD HH:MM"
+// A slot's label as shown: the program's own names ("Save 3", "Phone save", ...) in the current
+// language (app::lang); names given any other way as they are.
+std::string shown_label(const std::string& label);
 
 }  // namespace m72::app::slots

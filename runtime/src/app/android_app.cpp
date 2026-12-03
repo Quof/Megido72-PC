@@ -130,8 +130,7 @@ bool open_window(const BootOptions& opt) {
         LOG_E("could not open the game window");
         return false;
     }
-    ui::settings_menu::init(opt.settings_path, opt.display, opt.saved_display, opt.default_background);
-    gles::set_background(ui::settings_menu::background_path(opt.display.background));
+    ui::settings_menu::init(opt.settings_path, opt.display, opt.saved_display);   // also shows the background
     return true;
 }
 

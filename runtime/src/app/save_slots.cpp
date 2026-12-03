@@ -6,6 +6,7 @@
 #include <ctime>
 #include <filesystem>
 
+#include "app/lang.h"
 #include "core/log.h"
 #include "platform/platform.h"
 
@@ -232,6 +233,15 @@ bool remove(const Slot& s, bool permanent) {
 void mark_played(Slot& s) {
     s.last_played = now();
     save_meta(s);
+}
+
+std::string shown_label(const std::string& label) {
+    if (label == "New game" || label == "Phone save") return lang::tr(label);
+    for (const std::string prefix : {"Save ", "Phone save "})
+        if (label.size() > prefix.size() && label.compare(0, prefix.size(), prefix) == 0 &&
+            label.find_first_not_of("0123456789", prefix.size()) == std::string::npos)
+            return lang::trf(prefix + "{0}", {label.substr(prefix.size())});
+    return label;
 }
 
 std::string format_time(std::int64_t t) {

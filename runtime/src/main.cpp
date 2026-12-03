@@ -26,6 +26,7 @@
 #include "app/game_bridge.h"
 #include "app/game_files.h"
 #include "app/game_patches.h"
+#include "app/lang.h"
 #include "app/text_cap.h"
 #include "app/native_lz.h"
 #include "app/save_slots.h"
@@ -48,6 +49,8 @@
 using namespace m72;
 namespace fs = std::filesystem;
 namespace gf = app::gamefiles;
+using app::lang::tr;
+using app::lang::trf;
 
 static std::string to_utf8(const fs::path& p) {
     const std::u8string s = p.u8string();
@@ -108,6 +111,8 @@ static void usage() {
         "  --screen tablet|phone|widescreen   the game's screen shape: 3:4, the original 720x1280, or the\n"
         "                        window's shape (beta) (default: settings.ini, else tablet)\n"
         "  --widescreen on|off   same as --screen widescreen / --screen tablet\n"
+        "  --language english|japanese|auto   this program's own screens (default: settings.ini, else the\n"
+        "                        system's language)\n"
         "  --new-game            new game from the prologue in the \"newgame\" folder (no save slot)\n"
         "  --profile NAME        use save folder NAME (e.g. a throwaway one for testing; no save slot)\n"
         "  --fresh-save          wipe that save folder first (only with --profile or --new-game)\n"
@@ -125,19 +130,19 @@ namespace lu = ui::launcher;
 const char kNeeds[] = "The game needs two components to run: the APK and the offline data.";
 
 // The checklist under the first-start questions.
-std::vector<std::pair<std::string, bool>> setup_steps(bool apk, bool data) { return {{"APK", apk}, {"Offline data", data}}; }
+std::vector<std::pair<std::string, bool>> setup_steps(bool apk, bool data) { return {{"APK", apk}, {tr("Offline data"), data}}; }
 
 // A message in the window with an OK button.
-void tell(const std::string& heading, const std::string& text) { lu::ask({heading, text, {}, {"OK"}}); }
+void tell(const std::string& heading, const std::string& text) { lu::ask({heading, text, {}, {tr("OK")}}); }
 
 // After a picker returned nothing: if it could not even open (a Linux desktop without a file chooser),
 // say so, instead of asking the same question again.
 void tell_if_no_picker() {
     if (window::last_dialog_error().empty()) return;   // (the reason is in the log)
-    tell("The file chooser could not be opened",
-         "This system has no file chooser for programs (on Linux: xdg-desktop-portal or zenity).\n\n"
-         "Put the APK and the offline data (or links to them) in this program's folder, up to two folders "
-         "deep: they are then found automatically.");
+    tell(tr("The file chooser could not be opened"),
+         tr("This system has no file chooser for programs (on Linux: xdg-desktop-portal or zenity).\n\n"
+            "Put the APK and the offline data (or links to them) in this program's folder, up to two folders "
+            "deep: they are then found automatically."));
 }
 
 const char* part_role(gf::Part p) {
@@ -153,29 +158,32 @@ std::string complete_package(std::string package) {
         if (why.empty()) return package;
         if (missing == 0 || missing == gf::kAllParts) {
             LOG_W("chosen package %s: %s", package.c_str(), why.c_str());
-            tell("This file can't be used", why);
+            tell(tr("This file can't be used"), why);
             return "";
         }
         const gf::Part part = (missing & gf::kPartBase) ? gf::kPartBase : (missing & gf::kPartLib) ? gf::kPartLib : gf::kPartPack;
         const std::string name = gf::part_file_name(part);
         LOG_I("package %s: missing parts %u, asking for %s", package.c_str(), missing, name.c_str());
-        lu::Dialog d;
-        d.text = "This APK is only one part of the game. Please also select " + name + " (" + part_role(part) +
-                 ").\n\nThe XAPK contains every part, so you can select that instead.";
-        for (gf::Part p : {gf::kPartBase, gf::kPartLib, gf::kPartPack})
-            d.steps.push_back({gf::part_file_name(p), !(missing & p)});
-        d.buttons = {"Select " + name, "Choose a different file", "Quit"};
-        const int r = lu::ask(d);
+        const int r = lu::ask([&] {   // (made again when the language is changed meanwhile)
+            lu::Dialog d;
+            d.text = trf("This APK is only one part of the game. Please also select {0} ({1}).\n\nThe XAPK contains "
+                         "every part, so you can select that instead.",
+                         {name, tr(part_role(part))});
+            for (gf::Part p : {gf::kPartBase, gf::kPartLib, gf::kPartPack})
+                d.steps.push_back({gf::part_file_name(p), !(missing & p)});
+            d.buttons = {trf("Select {0}", {name}), tr("Choose a different file"), tr("Quit")};
+            return d;
+        });
         if (r == 2 || r < 0) return "quit";
         if (r == 1) return "";
         const fs::path first = from_utf8(gf::first_path(package));
-        const std::string p = window::pick_file("Select " + name, "APK file", "apk", to_utf8(first.parent_path()));
+        const std::string p = window::pick_file(trf("Select {0}", {name}), tr("APK file"), "apk", to_utf8(first.parent_path()));
         if (p.empty()) {
             tell_if_no_picker();
             continue;
         }
         if (!(gf::parts_in(p) & part)) {
-            tell("Wrong file", "This is not " + name + " from Megido 72 version 2.0.1.");
+            tell(tr("Wrong file"), trf("This is not {0} from Megido 72 version 2.0.1.", {name}));
             continue;
         }
         package += gf::kSep + p;
@@ -191,10 +199,12 @@ std::string ask_package(const std::string& start_dir, const std::string& partial
         if (!p.empty()) return p;
     }
     for (;;) {
-        if (lu::ask({"", std::string(kNeeds) + "\n\nPlease select the location of the APK.", setup_steps(false, have_data),
-                     {"Select APK", "Quit"}}) != 0)
+        if (lu::ask([&] {
+                return lu::Dialog{"", tr(kNeeds) + "\n\n" + tr("Please select the location of the APK."),
+                                  setup_steps(false, have_data), {tr("Select APK"), tr("Quit")}};
+            }) != 0)
             return "";
-        const std::string p = window::pick_file("Select the Megido 72 APK or XAPK (version 2.0.1)", "Megido 72 APK / XAPK",
+        const std::string p = window::pick_file(tr("Select the Megido 72 APK or XAPK (version 2.0.1)"), tr("Megido 72 APK / XAPK"),
                                                 "xapk;apks;apkm;apk", start_dir);
         if (p.empty()) {
             tell_if_no_picker();
@@ -210,10 +220,12 @@ std::string ask_package(const std::string& start_dir, const std::string& partial
 // "" = the player quit.
 std::string ask_data(const std::string& start_dir) {
     for (;;) {
-        if (lu::ask({"", std::string(kNeeds) + "\n\nPlease select the location of the offline data.", setup_steps(true, false),
-                     {"Select offline data", "Quit"}}) != 0)
+        if (lu::ask([&] {
+                return lu::Dialog{"", tr(kNeeds) + "\n\n" + tr("Please select the location of the offline data."),
+                                  setup_steps(true, false), {tr("Select offline data"), tr("Quit")}};
+            }) != 0)
             return "";
-        const std::string p = window::pick_folder("Select the offline data (Android/data/com.dena.a12021245/files)", start_dir);
+        const std::string p = window::pick_folder(tr("Select the offline data (Android/data/com.dena.a12021245/files)"), start_dir);
         if (p.empty()) {
             tell_if_no_picker();
             continue;
@@ -222,7 +234,7 @@ std::string ask_data(const std::string& start_dir) {
         const std::string why = gf::check_data(p, &files);
         if (why.empty()) return files;
         LOG_W("chosen data folder %s: %s", p.c_str(), why.c_str());
-        tell("This folder can't be used", why);
+        tell(tr("This folder can't be used"), why);
     }
 }
 
@@ -230,16 +242,18 @@ std::string ask_data(const std::string& start_dir) {
 // false = the player closed the window.
 bool ask_save(const std::string& saves, const std::string& start_dir, app::slots::Slot& slot) {
     for (;;) {
-        const int r = lu::ask({"", "Optionally, you can import save data from your phone. Please select save data, or press skip "
-                                   "to start a new game.",
-                               {}, {"Select save data", "Skip"}});
+        const int r = lu::ask([] {
+            return lu::Dialog{"", tr("Optionally, you can import save data from your phone. Please select save data, or press "
+                                     "skip to start a new game."),
+                              {}, {tr("Select save data"), tr("Skip")}};
+        });
         if (r < 0) return false;
         if (r == 1) {
             LOG_I("first start: new game");
             slot = app::slots::create(saves, false);
             return true;
         }
-        const std::string p = window::pick_folder("Select your save data (com.dena.a12021245/files from your phone)", start_dir);
+        const std::string p = window::pick_folder(tr("Select your save data (com.dena.a12021245/files from your phone)"), start_dir);
         if (p.empty()) {
             tell_if_no_picker();
             continue;
@@ -249,7 +263,7 @@ bool ask_save(const std::string& saves, const std::string& start_dir, app::slots
         if (why.empty()) why = app::slots::import_save(saves, files, &slot);
         if (why.empty()) return true;
         LOG_W("save import from %s: %s", p.c_str(), why.c_str());
-        tell("No save data found", why);
+        tell(tr("No save data found"), why);
     }
 }
 
@@ -264,7 +278,7 @@ std::string prepare_package(const std::string& package, const std::string& cache
         done = true;
     });
     while (!done) {
-        const bool open = lu::progress("Preparing the game files", "Unpacking the APKs (first start only)", frac);
+        const bool open = lu::progress(tr("Preparing the game files"), tr("Unpacking the APKs (first start only)"), frac);
         if (!open) cancel = true;
     }
     worker.join();
@@ -294,7 +308,7 @@ int main(int argc, char** argv) {
     app::BootOptions boot;
     bool fresh = false, new_game = false, show_launcher = false;
     std::string profile, slot_id, cli_game, cli_data;
-    std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa, cli_screen;
+    std::string cli_window, cli_scale, cli_fps, cli_render_scale, cli_msaa, cli_screen, cli_language;
     int cli_mute = -1;   // -1: settings.ini
     std::vector<std::string> launcher_script;
     platform::attach_parent_console();
@@ -330,6 +344,7 @@ int main(int argc, char** argv) {
             cli_screen = v == "on" || v == "yes" || v == "1" ? "widescreen" : "tablet";
         }
         else if (a == "--screen") cli_screen = next();
+        else if (a == "--language") cli_language = next();
         else if (a == "--launcher-script") {
             const std::string s = next();
             for (std::size_t p = 0; p <= s.size();) {
@@ -405,7 +420,6 @@ int main(int argc, char** argv) {
     boot.settings_path = home + "/settings.ini";
     boot.display = app::load_settings(boot.settings_path);
     boot.saved_display = boot.display;   // command-line overrides below are for this session only
-    boot.default_background = exe_dir + "/assets/background.jpg";
     if (cli_window == "fullscreen") boot.display.fullscreen = true;
     else if (int w = 0, h = 0; std::sscanf(cli_window.c_str(), "%dx%d", &w, &h) == 2) {
         boot.display.window_w = w;
@@ -423,17 +437,25 @@ int main(int argc, char** argv) {
         boot.display.screen = cli_screen == "widescreen" ? app::Screen::Widescreen
                             : cli_screen == "phone"      ? app::Screen::Phone
                                                          : app::Screen::Tablet;
+    if (!cli_language.empty())
+        boot.display.language = cli_language == "japanese" || cli_language == "ja" ? "japanese"
+                              : cli_language == "english" || cli_language == "en" ? "english"
+                                                                                  : "auto";
+    // this program's own screens (the game itself is always Japanese)
+    app::lang::set(app::lang::resolve(boot.display.language));
 
     log_open(opt.log_path.c_str());
     log_set_echo(true);
     LOG_I("m72host %s — stage %s", M72_VERSION, opt.stage.c_str());
     LOG_I("home: %s%s", home.c_str(), dev_root.empty() ? "" : " (development checkout)");
+    LOG_I("language: %s (setting %s; system language \"%s\")", app::lang::japanese() ? "Japanese" : "English",
+          boot.display.language.c_str(), platform::ui_language().c_str());
     const bool interactive = boot.window && opt.stage == "boot";
     java::set_ui_font(exe_dir + "/assets/ui_font.ttf");   // the launcher / dialog / Settings menu font
     bool window_open = false;
     auto fail = [&](const std::string& msg) {
         LOG_E("%s", msg.c_str());
-        if (window_open) lu::ask({"Megido 72 can't start", msg, {}, {"Quit"}});
+        if (window_open) lu::ask({tr("Megido 72 can't start"), msg, {}, {tr("Quit")}});
         else if (interactive && window::available()) window::message_box("Megido 72", msg, {"OK"}, true);   // no window yet
         log_close();
         std::fflush(nullptr);
@@ -467,6 +489,7 @@ int main(int argc, char** argv) {
     if (interactive) {
         if (!app::open_window(boot)) return 1;
         window_open = true;
+        ui::settings_menu::set_game_art(data);   // the window background, from the game's own files
         lu::set_script(launcher_script);
         lu::progress("", "", -1);   // the launcher's look while the files are checked
     }
@@ -489,7 +512,7 @@ int main(int argc, char** argv) {
         if (err == "cancelled") return 0;
         LOG_E("game package %s: %s", package.c_str(), err.c_str());
         if (!interactive) return fail(err);
-        if (lu::ask({"The game files could not be prepared", err, {}, {"Choose a different file", "Quit"}}) != 0) return 0;
+        if (lu::ask({tr("The game files could not be prepared"), err, {}, {tr("Choose a different file"), tr("Quit")}}) != 0) return 0;
         package.clear();
         if (!chosen && !boot.display.game_package.empty()) ui::settings_menu::remember_game_files("", boot.display.game_data);
     }
@@ -510,6 +533,7 @@ int main(int argc, char** argv) {
     opt.pack_apk = apks.pack;
     opt.lib_dir = dev_root.empty() ? "" : dev_root + "/work/apk2/lib/arm64-v8a";
     opt.game_files = data;
+    if (boot.window) ui::settings_menu::set_game_art(data);   // (once per folder)
     LOG_I("game files (read-only): %s", opt.game_files.c_str());
 
     if (interactive) ui::settings_menu::set_saves(saves, data);   // Settings > Saves > Import save data
@@ -568,7 +592,7 @@ int main(int argc, char** argv) {
     if (!slot.id.empty()) app::slots::mark_played(slot);
     if (interactive) {
         boot.display = ui::settings_menu::current();   // incl. changes made in the menu before the game started
-        lu::progress("Loading...", slot.id.empty() ? std::string() : slot.label, -1);
+        lu::progress(tr("Loading..."), slot.id.empty() ? std::string() : app::slots::shown_label(slot.label), -1);
     }
     app::bridge::start(opt.save_dir);   // test-mode options and Cheats commands for the game patch
     app::bridge::write_options(boot.display);
@@ -578,7 +602,7 @@ int main(int argc, char** argv) {
     Runtime runtime(opt);
     profiler::set_symbolizer([&runtime](std::uint64_t pc) { return runtime.sym(pc); });
     profiler::set_requester([](void* cpu) { static_cast<GuestCpu*>(cpu)->request_sample(); });
-    if (!runtime.init() || !runtime.load_libraries()) return fail("The game's program files could not be loaded (see m72host.log).");
+    if (!runtime.init() || !runtime.load_libraries()) return fail(tr("The game's program files could not be loaded (see m72host.log)."));
     jni::Jni::get().init(runtime.mem);
     app::patches::install(runtime);
     app::native_lz::install(runtime);
@@ -668,7 +692,7 @@ int main(int argc, char** argv) {
     log_close();
     std::fflush(nullptr);
     if (restart && !platform::relaunch(restart_args(args)))
-        window::message_box("Megido 72", "The game could not restart by itself. Please start it again.", {"OK"}, true);
+        window::message_box("Megido 72", tr("The game could not restart by itself. Please start it again."), {"OK"}, true);
     // Game threads are still running inside the JIT; leave without running their destructors.
     std::_Exit(code);
 }

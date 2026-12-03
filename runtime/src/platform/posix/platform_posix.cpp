@@ -49,6 +49,22 @@ std::string executable_dir() {
 
 void attach_parent_console() {}
 
+std::string ui_language() {
+    // gettext's order: the locale for messages (LC_ALL, else LC_MESSAGES, else LANG); unless that is
+    // the plain C locale, LANGUAGE (a list, "ja:en") comes first.
+    auto env = [](const char* n) {
+        const char* v = std::getenv(n);
+        return std::string(v ? v : "");
+    };
+    std::string loc = env("LC_ALL");
+    if (loc.empty()) loc = env("LC_MESSAGES");
+    if (loc.empty()) loc = env("LANG");
+    if (loc == "C" || loc == "POSIX" || loc.rfind("C.", 0) == 0) return loc;
+    const std::string list = env("LANGUAGE");
+    if (!list.empty()) return list.substr(0, list.find(':'));
+    return loc;
+}
+
 std::string user_data_dir() {
     const char* xdg = std::getenv("XDG_DATA_HOME");
     if (xdg && *xdg) return std::string(xdg) + "/megido72";

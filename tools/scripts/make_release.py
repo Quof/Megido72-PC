@@ -106,7 +106,7 @@ def main():
         lib_names = [os.path.basename(d) for d in libs]
     if len(libs) != 5:
         sys.exit("expected the 5 FFmpeg libraries in the build folder, found %d" % len(libs))
-    for a in ("background.jpg", "icon.png", "ui_font.ttf"):
+    for a in ("icon.png", "ui_font.ttf"):
         shutil.copy2(os.path.join(RT, "assets", a), os.path.join(OUT, "assets", a))
 
     # text files: Windows CRLF with a BOM (Notepad), Linux plain UTF-8

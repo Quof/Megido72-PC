@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <vector>
 
+#include "app/lang.h"
 #include "core/log.h"
 #include "hle/apk.h"
 #include "miniz.h"
@@ -14,6 +15,8 @@
 namespace m72::app::gamefiles {
 
 namespace fs = std::filesystem;
+using lang::tr;
+using lang::trf;
 
 namespace {
 fs::path P(const std::string& s) { return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
@@ -104,13 +107,13 @@ std::string apk_set(const fs::path& folder, const std::vector<std::string>& chos
     }
     const unsigned miss = (out.base.empty() ? kPartBase : 0u) | (out.lib.empty() ? kPartLib : 0u) | (out.pack.empty() ? kPartPack : 0u);
     if (missing) *missing = foreign_build && out.base.empty() ? 0u : miss;
-    if (out.base.empty()) return foreign_build ? kNotOffline : "Megido 72's main APK (com.dena.a12021245.apk, version 2.0.1) was not found.";
+    if (out.base.empty()) return tr(foreign_build ? kNotOffline : "Megido 72's main APK (com.dena.a12021245.apk, version 2.0.1) was not found.");
     if (out.lib.empty())
-        return "config.arm64_v8a.apk (the game's program code; on a phone split_config.arm64_v8a.apk) is missing. "
-               "It comes with the main APK in the XAPK.";
+        return tr("config.arm64_v8a.apk (the game's program code; on a phone split_config.arm64_v8a.apk) is missing. "
+                  "It comes with the main APK in the XAPK.");
     if (out.pack.empty())
-        return "gk_asset_pack.apk (the game's music and other assets; on a phone split_gk_asset_pack.apk) is missing. "
-               "It comes with the main APK in the XAPK.";
+        return tr("gk_asset_pack.apk (the game's music and other assets; on a phone split_gk_asset_pack.apk) is missing. "
+                  "It comes with the main APK in the XAPK.");
     return "";
 }
 
@@ -191,19 +194,19 @@ const char* part_file_name(Part p) {
 std::string check_package(const std::string& package, unsigned* missing) {
     if (missing) *missing = 0;
     const std::vector<std::string> paths = split_package(package);
-    if (paths.empty()) return "No file was chosen.";
+    if (paths.empty()) return tr("No file was chosen.");
     Apks a;
     if (paths.size() > 1) {   // split APKs chosen one by one
         for (const std::string& f : paths)
-            if (!is_file(P(f))) return "The file " + f + " does not exist.";
+            if (!is_file(P(f))) return trf("The file {0} does not exist.", {f});
         return apk_set(P(paths[0]).parent_path(), paths, a, missing);
     }
     const std::string& path = paths[0];
     const fs::path p = P(path);
     if (is_dir(p)) return apk_set(p, {}, a, missing);
-    if (!is_file(p)) return "The file does not exist.";
+    if (!is_file(p)) return tr("The file does not exist.");
     const unsigned k = classify(path);
-    if (k == 0) return "This is not an APK or XAPK file.";
+    if (k == 0) return tr("This is not an APK or XAPK file.");
     if (k & kApk) return apk_set(p.parent_path(), {path}, a, missing);
     // XAPK / APKS bundle: the three APKs must be inside (their content is checked when extracted).
     apk::Zip z;
@@ -216,15 +219,15 @@ std::string check_package(const std::string& package, unsigned* missing) {
         lib |= std::string(r) == "lib";
         pack |= std::string(r) == "pack";
     }
-    if (!base) return "This XAPK does not contain Megido 72 (com.dena.a12021245.apk).";
-    if (!lib) return "This XAPK has no arm64 program files (config.arm64_v8a.apk). Use the XAPK for 64-bit ARM phones.";
-    if (!pack) return std::string(kNotOffline) + " (gk_asset_pack.apk is missing.)";
+    if (!base) return tr("This XAPK does not contain Megido 72 (com.dena.a12021245.apk).");
+    if (!lib) return tr("This XAPK has no arm64 program files (config.arm64_v8a.apk). Use the XAPK for 64-bit ARM phones.");
+    if (!pack) return tr(kNotOffline) + tr(" (gk_asset_pack.apk is missing.)");
     return "";
 }
 
 std::string check_data(const std::string& path, std::string* files) {
     const fs::path d = P(path);
-    if (!is_dir(d)) return "The folder does not exist.";
+    if (!is_dir(d)) return tr("The folder does not exist.");
     for (const fs::path& c : {d, d / "files", d / "com.dena.a12021245" / "files", d / "Android" / "data" / "com.dena.a12021245" / "files",
                               d / "data" / "com.dena.a12021245" / "files"}) {
         int n = 0;
@@ -234,8 +237,8 @@ std::string check_data(const std::string& path, std::string* files) {
             return "";
         }
     }
-    return "This folder has no Megido 72 game data. Choose the folder Android/data/com.dena.a12021245/files copied "
-           "from your phone (about 6 GB, with around 2,000 DBGK... .mvgl files).";
+    return tr("This folder has no Megido 72 game data. Choose the folder Android/data/com.dena.a12021245/files copied "
+              "from your phone (about 6 GB, with around 2,000 DBGK... .mvgl files).");
 }
 
 Found search(const std::string& dir, int depth) {
@@ -281,12 +284,12 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
     for (const char* r : {"base", "lib", "pack"}) fs::remove(c / cache_name(r), ec);   // from another XAPK
 
     std::FILE* f = platform::fopen_utf8(package, "rb");
-    if (!f) return "Cannot open " + package;
+    if (!f) return trf("Cannot open {0}", {package});
     mz_zip_archive zip;
     mz_zip_zero_struct(&zip);
     if (!mz_zip_reader_init_cfile(&zip, f, 0, 0)) {
         std::fclose(f);
-        return "Cannot read the XAPK (damaged file?).";
+        return tr("Cannot read the XAPK (damaged file?).");
     }
     struct Job { std::string role; mz_uint index; std::uint64_t size; };
     std::vector<Job> jobs;
@@ -305,7 +308,7 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
     if (!ec && space.available < total + (64ull << 20)) {
         mz_zip_reader_end(&zip);
         std::fclose(f);
-        return "Not enough free disk space: the game files need " + std::to_string(total / (1u << 20) + 64) + " MB in " + cache_dir + ".";
+        return trf("Not enough free disk space: the game files need {0} MB in {1}.", {std::to_string(total / (1u << 20) + 64), cache_dir});
     }
     LOG_I("extracting %zu APKs (%.0f MB) from %s to %s", jobs.size(), static_cast<double>(total) / 1e6, package.c_str(), cache_dir.c_str());
 
@@ -340,7 +343,7 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
         ctx.name = cache_name(j.role);
         ctx.out = platform::fopen_utf8(U(part), "wb");
         if (!ctx.out) {
-            err = "Cannot write to " + cache_dir + ".";
+            err = trf("Cannot write to {0}.", {cache_dir});
             break;
         }
         const bool ok = mz_zip_reader_extract_to_callback(&zip, j.index, cb, &ctx, 0);
@@ -348,12 +351,12 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
         if (cancel && cancel->load()) {
             err = "cancelled";
         } else if (!ok || !closed || ctx.write_failed) {
-            err = ctx.write_failed || !closed ? "Writing the game files failed (disk full?)."
-                                              : std::string("The XAPK is damaged: ") + mz_zip_get_error_string(mz_zip_get_last_error(&zip));
+            err = ctx.write_failed || !closed ? tr("Writing the game files failed (disk full?).")
+                                              : trf("The XAPK is damaged: {0}", {mz_zip_get_error_string(mz_zip_get_last_error(&zip))});
         }
         if (err.empty()) {
             fs::rename(part, dst, ec);
-            if (ec) err = "Cannot write to " + cache_dir + ".";
+            if (ec) err = trf("Cannot write to {0}.", {cache_dir});
         }
         if (!err.empty()) {
             fs::remove(part, ec);
@@ -361,7 +364,7 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
         }
         LOG_I("extracted %s (%.0f MB)", ctx.name.c_str(), static_cast<double>(j.size) / 1e6);
         if (j.role == "base" && !(classify(U(dst)) & kBase)) {
-            err = kNotOffline;
+            err = tr(kNotOffline);
             break;
         }
     }
@@ -369,7 +372,7 @@ std::string prepare(const std::string& package, const std::string& cache_dir, Ap
     std::fclose(f);
     if (err.empty()) {
         for (const char* r : {"lib", "pack"})
-            if (!(classify(U(c / cache_name(r))) & (std::string(r) == "lib" ? kLib : kPack))) err = kNotOffline;
+            if (!(classify(U(c / cache_name(r))) & (std::string(r) == "lib" ? kLib : kPack))) err = tr(kNotOffline);
     }
     if (!err.empty()) {
         for (const char* r : {"base", "lib", "pack"}) fs::remove(c / cache_name(r), ec);
@@ -386,7 +389,7 @@ bool has_phone_save(const std::string& files) {
 
 std::string check_save(const std::string& path, std::string* files) {
     const fs::path d = P(path);
-    if (!is_dir(d)) return "The folder does not exist.";
+    if (!is_dir(d)) return tr("The folder does not exist.");
     for (const fs::path& c : {d, d / "files", d / "com.dena.a12021245" / "files", d / "Android" / "data" / "com.dena.a12021245" / "files",
                               d / "data" / "com.dena.a12021245" / "files"}) {
         if (is_file(c / "_xxx_user_data")) {
@@ -394,8 +397,8 @@ std::string check_save(const std::string& path, std::string* files) {
             return "";
         }
     }
-    return "There is no Megido 72 save in this folder. Choose the folder Android/data/com.dena.a12021245/files "
-           "copied from your phone (it contains _xxx_user_data).";
+    return tr("There is no Megido 72 save in this folder. Choose the folder Android/data/com.dena.a12021245/files "
+              "copied from your phone (it contains _xxx_user_data).");
 }
 
 }  // namespace m72::app::gamefiles

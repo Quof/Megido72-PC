@@ -1769,7 +1769,7 @@ def patch_powerup_list(mod):
 # straight side, longer than the screen is tall, the units' icons hanging off it). Fitted to the
 # column's left edge it is a line through the 3D scene, cut off at the top and the bottom. It becomes
 # a gauge of its own instead: a little smaller, so both of its ends (their caps) are in view, just
-# outside the column, with a thin rail along its straight side and a soft dark panel behind it.
+# outside the column, with a thin rail along its straight side.
 WS_SIDES = ('sprite_ScreenOut_L', 'sprite_ScreenOut_R')
 WS_FADE_N = 24        # strips per faded edge (black, more transparent towards the picture)
 WS_FADE_SIDE = 1.2    # UI units (1 unit = calcScreenScale() design pixels, about 225)
@@ -2102,45 +2102,27 @@ WS_GAUGE_SIZE = 0.85    # the turn-order bar's size (at 1 its ends are beyond th
 WS_GAUGE_OUT = 0.17     # its straight side: this far outside the column (UI units)
 WS_GAUGE_END = 2.86     # icons further than this from its middle (its own units) were off screen
 WS_GAUGE_FADE = 0.12    # ...and fade out over this distance before it
-WS_GAUGE_PANEL = (0.05, 0.22, 0.13, 10, 0.034)   # the dark panel: beyond the straight side, on the icons'
-                                                 # side, soft rim, layers, alpha of each layer
 WS_GAUGE_RAIL = (0.014, (0.93, 0.93, 0.97), 0.9)   # the rail: width, colour, alpha
+WS_GAUGE_MARGIN = 0.1   # the straight side stays at least this far inside the screen
 WS_GAUGE_EDGE = 'btlTimeslider_adjust_gauge0'    # the party's ribbon: its left side is the straight side
 WS_GAUGE_CAP = 'btlTimeslider_adjust_frame2'     # the cap of the enemies' end (the top)
-_ws_gauge = {}          # the gauge's own sprites (this scene's): [(sprite, alpha)]
+_ws_gauge = {}          # this scene's rail: 'rail' (the sprite), 'home' (its place)
 
 
-def ws_gauge_sprites(x0, tip):
-    # Behind the bar: the panel (black layers, each a little smaller than the one before and with its
-    # corners cut, so its rim is soft) and the rail (a thin light line along the straight side, from tip
-    # to tip). Each layer has its own depth: sprites at one depth hide each other.
+def ws_gauge_rail(x0, tip):
+    # The rail: a thin light line along the bar's straight side, from tip to tip, just behind the bar.
+    # It starts out of view (ws_gauge_alpha brings it in).
     import mvge
     import vmath
     from battle_define import BATTLE_UI_SHOWCASE_NAME
-    out = []
-
-    def add(name, w, h, x, z, rgb, a):
-        s = mvge.getSprite('m72_ws_gauge_' + name, w=w, h=h, AlphaValue=a, BlendEnable=True)
-        s.setDiffuseColor(vmath.vec3(rgb[0], rgb[1], rgb[2]))
-        s.setAlpha(0.0)
-        s.setPosition(vmath.vec3(x, 0.0, z))
-        out.append((s, a))
-
-    left, right, soft, n, a = WS_GAUGE_PANEL
-    black = (0.0, 0.0, 0.0)
-    for i in range(n):
-        e = soft * (1.0 - i / float(n - 1))
-        c = 0.04 + 0.7 * e
-        xa, xb, hh, z = x0 - left - e, x0 + right + e, tip + e, -0.9 + 0.05 * i
-        add('%d_m' % i, xb - xa - 2 * c, 2 * hh, (xa + xb) / 2.0, z, black, a)
-        add('%d_l' % i, c, 2 * (hh - c), xa + c / 2.0, z, black, a)
-        add('%d_r' % i, c, 2 * (hh - c), xb - c / 2.0, z, black, a)
     w, rgb, a = WS_GAUGE_RAIL
-    add('rail', w, 2 * tip, x0 - w / 2.0, -0.2, rgb, a)
-    sc = mvge.getShowcase(BATTLE_UI_SHOWCASE_NAME)
-    for s, a in out:
-        sc.setFigure(s)
-    return out
+    s = mvge.getSprite('m72_ws_gauge_rail', w=w, h=2 * tip, AlphaValue=a, BlendEnable=True)
+    s.setDiffuseColor(vmath.vec3(rgb[0], rgb[1], rgb[2]))
+    s.setAlpha(0.0)
+    s.setPosition(vmath.vec3(0.0, 100000.0, 1000.0))
+    mvge.getShowcase(BATTLE_UI_SHOWCASE_NAME).setFigure(s)
+    _ws_gauge['rail'] = s
+    _ws_gauge['home'] = (x0 - w / 2.0, 0.0, -0.2)
 
 
 def ws_gauge_setup(self):
@@ -2153,27 +2135,33 @@ def ws_gauge_setup(self):
     edge = (fig.getLocalPosition('btlTimeslider').getX() + fig.getLocalPosition(WS_GAUGE_EDGE).getX() +
             fig.getMeshAABBox(WS_GAUGE_EDGE).getMinEdge().getX())
     tip = (fig.getLocalPosition(WS_GAUGE_CAP).getY() + fig.getMeshAABBox(WS_GAUGE_CAP).getMaxEdge().getY()) * k
-    x0 = max(-g['col'] - WS_GAUGE_OUT, -g['half'] + WS_GAUGE_PANEL[0] + WS_GAUGE_PANEL[2])
+    x0 = max(-g['col'] - WS_GAUGE_OUT, -g['half'] + WS_GAUGE_MARGIN)
     px = x0 - k * edge
     fig.setScale(vmath.vec3(k, k, 1.0))
     fig.setPosition(vmath.vec3(px, 0.0, 0.0))
-    if 'sprites' not in _ws_gauge:
-        _ws_gauge['sprites'] = ws_gauge_sprites(x0, tip)
-        self.resetShowcase()   # the bar and its icons after them, as the game orders them
+    if 'rail' not in _ws_gauge:
+        ws_gauge_rail(x0, tip)
+        self.resetShowcase()   # the bar and its icons after it, as the game orders them
     self._m72_ws = {'k': k, 'px': px, 'alpha': None}
     ws_gauge_alpha(self)
 
 
-def ws_gauge_alpha(self):
-    # The panel and the rail show as much as the bar does.
+def ws_gauge_alpha(self, closed=False):
+    # The rail shows as much as the bar does. While the bar is hidden, and once it is closed, the rail
+    # is out of view, not just see-through: even a see-through sprite hides what is drawn behind it
+    # (the result screen's dim layer was missing where the gauge's sprites were).
     st = getattr(self, '_m72_ws', None)
     if st is None:
         return
-    a = self.getFigure().getAlpha()
+    a = 0.0 if closed else self.getFigure().getAlpha()
     if a != st['alpha']:
         st['alpha'] = a
-        for s, base in _ws_gauge.get('sprites', ()):
-            s.setAlpha(base * a)
+        s = _ws_gauge.get('rail')
+        if s is not None:
+            import vmath
+            x, y, z = _ws_gauge['home'] if a > 0 else (0.0, 100000.0, 1000.0)
+            s.setPosition(vmath.vec3(x, y, z))
+            s.setAlpha(WS_GAUGE_RAIL[2] * a)
 
 
 def ws_gauge_items(self):
@@ -2272,11 +2260,10 @@ def patch_time_slider(mod):
         return rv
 
     def close(self, *args, **kwargs):
-        st = getattr(self, '_m72_ws', None)
-        if st is not None:
-            st['alpha'] = 0.0
-            for s, base in _ws_gauge.get('sprites', ()):
-                s.setAlpha(0.0)
+        try:
+            ws_gauge_alpha(self, closed=True)
+        except Exception as e:
+            log('widescreen: turn-order gauge: close: %r' % (e,))
         return orig_close(self, *args, **kwargs)
 
     def getIconPos(self, *args, **kwargs):

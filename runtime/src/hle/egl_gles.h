@@ -26,6 +26,8 @@ void clear_overlay(int layer);
 // Window background around the game: "black"/"" = none, otherwise an image file (PNG/JPG), drawn
 // to fill the window. Decoded on the calling thread, uploaded on the next present.
 bool set_background(const std::string& image_path);
+// The same from pixels (RGBA rows, top first; null = black). Shared, not copied: keep them unchanged.
+bool set_background_image(int w, int h, std::shared_ptr<const std::vector<std::uint8_t>> rgba);
 // True on the thread that holds the game's GL context (real GL only).
 bool on_gl_thread();
 // Multisample anti-aliasing for the game's 3D render targets and the screen: 0 (off), 2, 4, 8.

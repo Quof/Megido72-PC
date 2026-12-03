@@ -10,8 +10,10 @@
 #include <vector>
 
 #include "app/frame_rate.h"
+#include "app/game_art.h"
 #include "app/game_bridge.h"
 #include "app/game_files.h"
+#include "app/lang.h"
 #include "app/save_slots.h"
 #include "core/log.h"
 #include "hle/android_ndk.h"
@@ -24,6 +26,8 @@
 namespace m72::ui::settings_menu {
 
 namespace {
+using app::lang::tr;
+using app::lang::trf;
 struct Preset { int w, h; const char* label; };
 const Preset kPresets[] = {
     {1280, 720, "720p"}, {1600, 900, "900p"}, {1920, 1080, "1080p"}, {2560, 1440, "1440p"}, {3840, 2160, "4K"},
@@ -36,7 +40,8 @@ enum Tab { kGameplay, kGraphics, kSound, kControls, kSaves, kCheats, kTabCount }
 const float kCursorSpeeds[] = {550.0f, 900.0f, 1400.0f};
 
 enum class Act { None, Window, Picture, Render, Msaa, Fps, Background, Volume, Mute, Unmute, CursorSpeed, ImportSave,
-                 NoRandomGacha, InfiniteSt, HardMode, EventOrder, NoGachaPopups, FreeSopia, StoryMode, Screen, MaxAll, UnitList,
+                 NoRandomGacha, InfiniteSt, HardMode, EventOrder, NoGachaPopups, FreeSopia, StoryMode, Screen, Language, HideButton,
+                 MaxAll, UnitList,
                  Slot, SlotPage, NewSave, Close };
 // Graphics > Screen shape: segment order
 const app::Screen kScreens[] = {app::Screen::Widescreen, app::Screen::Tablet, app::Screen::Phone};
@@ -64,7 +69,9 @@ const char kTrash[] = "Trash";
 #endif
 
 std::mutex g_mu;
-std::string g_path, g_default_bg;
+std::string g_path;
+std::string g_art_dir;           // the game files the artwork was read from
+app::game_art::Image g_art;       // the window background "default" stands for (none: black)
 app::Settings g_s;
 bool g_open = false, g_dirty = true, g_fs = false;
 int g_tab = kGraphics;
@@ -72,6 +79,12 @@ int g_pw = 0, g_ph = 0;
 float g_k = 1;
 // layout in window pixels
 float g_bx = 0, g_by = 0, g_bw = 0, g_bh = 0;                  // menu button
+// Gameplay > Hide settings menu button by default: the button shows only while the mouse is in the
+// window's top right corner around it (tick checks; a click there still opens the menu).
+bool g_button_hover = false;
+bool button_area(float px, float py) {
+    return px >= static_cast<float>(g_pw) - 20 * g_k - 68 * g_k - 160 * g_k && py <= 20 * g_k + 58 * g_k + 140 * g_k;
+}
 float g_px = 0, g_py = 0, g_pwid = 0, g_phgt = 0;             // panel
 std::vector<std::pair<float, float>> g_tab_x;                  // tab hit ranges (panel-relative)
 float g_tab_y0 = 0, g_tab_y1 = 0;
@@ -132,185 +145,159 @@ float g_qx = 0, g_qy = 0, g_qw = 0, g_qh = 0;
 
 std::vector<Row> page_rows() {
     std::vector<Row> r;
+    auto seg = [&](Act act, std::vector<std::string> segs, int sel) {
+        Row row{Kind::Segments, "", false, act};
+        row.segs = std::move(segs);
+        row.sel = sel;
+        r.push_back(row);
+    };
+    auto header = [&](const char* en) { r.push_back({Kind::Header, tr(en)}); };
+    auto note = [&](const std::string& text) { r.push_back({Kind::Note, text}); };
     switch (g_tab) {
     case kGraphics: {
-        auto seg = [&](Act act, std::vector<std::string> segs, int sel) {
-            Row row{Kind::Segments, "", false, act};
-            row.segs = std::move(segs);
-            row.sel = sel;
-            r.push_back(row);
-        };
-        r.push_back({Kind::Header, "Window   (F11 = fullscreen)"});
+        header("Window   (F11 = fullscreen)");
         int wsel = g_fs ? 5 : -1;
         std::vector<std::string> wl;
         for (int i = 0; i < static_cast<int>(std::size(kPresets)); ++i) {
             wl.push_back(kPresets[i].label);
             if (!g_fs && g_s.window_w == kPresets[i].w && g_s.window_h == kPresets[i].h) wsel = i;
         }
-        wl.push_back("Full");
+        wl.push_back(tr("Full"));
         seg(Act::Window, wl, wsel);
-        r.push_back({Kind::Header, g_s.screen != g_running_screen ? "Screen shape   (restart to apply)" : "Screen shape"});
+        header(g_s.screen != g_running_screen ? "Screen shape   (restart to apply)" : "Screen shape");
         int ssel = 1;
         for (int i = 0; i < static_cast<int>(std::size(kScreens)); ++i)
             if (g_s.screen == kScreens[i]) ssel = i;
-        seg(Act::Screen, {"Widescreen", "Tablet", "Phone"}, ssel);
-        if (g_s.screen == app::Screen::Widescreen) {
-            r.push_back({Kind::Note, "This is a beta feature NOT present in the"});
-            r.push_back({Kind::Note, "original game. There WILL be graphical"});
-            r.push_back({Kind::Note, "glitches due to the original game not being"});
-            r.push_back({Kind::Note, "designed to show more than a phone slice."});
-        }
-        r.push_back({Kind::Header, "Game picture"});
+        seg(Act::Screen, {tr("Widescreen"), tr("Tablet"), tr("Phone")}, ssel);
+        if (g_s.screen == app::Screen::Widescreen)
+            note(tr("This is a beta feature NOT present in the original game. There WILL be graphical glitches due to the "
+                    "original game not being designed to show more than a phone slice."));
+        header("Game picture");
         // 1:1 size of the shape this session runs with (widescreen: the window's shape)
-        seg(Act::Picture, {"Fit window", g_running_screen == app::Screen::Phone    ? "Native 720\xC3\x97" "1280"
-                                         : g_running_screen == app::Screen::Tablet ? "Native 960\xC3\x97" "1280"
-                                                                                   : "Native 1:1"},
+        seg(Act::Picture, {tr("Fit window"), trf("Native {0}", {g_running_screen == app::Screen::Phone    ? "720\xC3\x97" "1280"
+                                                                : g_running_screen == app::Screen::Tablet ? "960\xC3\x97" "1280"
+                                                                                                          : "1:1"})},
             g_s.native_scale ? 1 : 0);
         const bool restart = g_s.render_scale != g_running_render;
         const bool rematch = !restart && g_s.render_scale <= 0 &&
                              std::abs(window::letterbox_pixels().h - static_cast<float>(ndk::screen_height())) > 1;
-        r.push_back({Kind::Header, restart   ? "Render resolution   (restart to apply)"
-                                   : rematch ? "Render resolution   (restart to re-match)"
-                                             : "Render resolution"});
+        header(restart   ? "Render resolution   (restart to apply)"
+               : rematch ? "Render resolution   (restart to re-match)"
+                         : "Render resolution");
         int rsel = 0;
         for (int i = 0; i < static_cast<int>(std::size(kRenderScales)); ++i)
             if (g_s.render_scale == kRenderScales[i]) rsel = i;
-        seg(Act::Render, {"Match", "1\xC3\x97", "1.5\xC3\x97", "2\xC3\x97", "3\xC3\x97"}, rsel);
-        r.push_back({Kind::Note, "1\xC3\x97 = original 720\xC3\x97" "1280. Higher = supersampling."});
-        r.push_back({Kind::Header, "Anti-aliasing (MSAA)"});
+        seg(Act::Render, {tr("Match"), "1\xC3\x97", "1.5\xC3\x97", "2\xC3\x97", "3\xC3\x97"}, rsel);
+        note(tr("1\xC3\x97 = original 720\xC3\x97" "1280. Higher = supersampling."));
+        header("Anti-aliasing (MSAA)");
         int msel = 0;
         for (int i = 0; i < static_cast<int>(std::size(kMsaaChoices)); ++i)
             if (g_s.msaa == kMsaaChoices[i]) msel = i;
-        seg(Act::Msaa, {"Off", "2\xC3\x97", "4\xC3\x97", "8\xC3\x97"}, msel);
-        r.push_back({Kind::Header, "Frame rate"});
+        seg(Act::Msaa, {tr("Off"), "2\xC3\x97", "4\xC3\x97", "8\xC3\x97"}, msel);
+        header("Frame rate");
         const int hz = window::refresh_rate();
         int fsel = 1;
         for (int i = 0; i < static_cast<int>(std::size(kFpsChoices)); ++i)
             if (g_s.fps == kFpsChoices[i]) fsel = i;
-        seg(Act::Fps, {"30", "60", "120", hz > 0 ? std::to_string(hz) + " Hz" : "Display"}, fsel);
-        r.push_back({Kind::Header, "Background"});
-        seg(Act::Background, {"Artwork", "Black"}, g_s.background == "black" ? 1 : 0);
+        seg(Act::Fps, {"30", "60", "120", hz > 0 ? std::to_string(hz) + " Hz" : tr("Display")}, fsel);
+        header("Background");
+        seg(Act::Background, {tr("Artwork"), tr("Black")}, g_s.background == "black" ? 1 : 0);
         break;
     }
     case kSound:
-        r.push_back({Kind::Header, "Master volume"});
+        header("Master volume");
         r.push_back({Kind::Stepper, std::to_string(g_s.volume) + " %", false, Act::Volume});
-        r.push_back({Kind::Option, "Sound on", !g_s.mute, Act::Unmute});
-        r.push_back({Kind::Option, "Muted", g_s.mute, Act::Mute});
-        r.push_back({Kind::Note, "BGM, effect and voice levels are in the"});
-        r.push_back({Kind::Note, "game's own Options menu."});
+        r.push_back({Kind::Option, tr("Sound on"), !g_s.mute, Act::Unmute});
+        r.push_back({Kind::Option, tr("Muted"), g_s.mute, Act::Mute});
+        note(tr("BGM, effect and voice levels are in the game's own Options menu."));
         break;
     case kControls:
-        r.push_back({Kind::Header, "Controller cursor speed"});
-        r.push_back({Kind::Option, "Slow", g_s.cursor_speed == 0, Act::CursorSpeed, 0});
-        r.push_back({Kind::Option, "Normal", g_s.cursor_speed == 1, Act::CursorSpeed, 1});
-        r.push_back({Kind::Option, "Fast", g_s.cursor_speed == 2, Act::CursorSpeed, 2});
-        r.push_back({Kind::Header, "Mouse & keyboard"});
-        r.push_back({Kind::Note, "Left click: tap (hold to drag)"});
-        r.push_back({Kind::Note, "Right click / Esc / Backspace: back"});
-        r.push_back({Kind::Note, "F1: this menu    F11: fullscreen"});
-        r.push_back({Kind::Note, "Text boxes: Enter OK, Esc cancel"});
-        r.push_back({Kind::Header, "Controller"});
-        r.push_back({Kind::Note, "Left stick / D-pad: cursor    A: tap"});
-        r.push_back({Kind::Note, "B: back    Right stick: swipe"});
-        r.push_back({Kind::Note, "Start / B: skip movies"});
+        header("Controller cursor speed");
+        r.push_back({Kind::Option, tr("Slow"), g_s.cursor_speed == 0, Act::CursorSpeed, 0});
+        r.push_back({Kind::Option, tr("Normal"), g_s.cursor_speed == 1, Act::CursorSpeed, 1});
+        r.push_back({Kind::Option, tr("Fast"), g_s.cursor_speed == 2, Act::CursorSpeed, 2});
+        header("Mouse & keyboard");
+        note(tr("Left click: tap (hold to drag)"));
+        note(tr("Right click / Esc / Backspace: back"));
+        note(tr("F1: this menu    F11: fullscreen"));
+        note(tr("Text boxes: Enter OK, Esc cancel"));
+        header("Controller");
+        note(tr("Left stick / D-pad: cursor    A: tap"));
+        note(tr("B: back    Right stick: swipe"));
+        note(tr("Start / B: skip movies"));
         break;
-    case kGameplay: {
-        r.push_back({Kind::Header, "Summoning"});
-        Row row{Kind::Segments, "", false, Act::NoRandomGacha};
-        row.segs = {"No Random Gacha", "Normal summons"};
-        row.sel = g_s.no_random_gacha ? 0 : 1;
-        r.push_back(row);
-        r.push_back({Kind::Header, "No Overleveling Bosses (Hard Mode)"});
-        Row hard{Kind::Segments, "", false, Act::HardMode};
-        hard.segs = {"Hard Mode", "Off"};
-        hard.sel = g_s.hard_mode ? 0 : 1;
-        r.push_back(hard);
-        r.push_back({Kind::Header, "Event order"});
-        Row events{Kind::Segments, "", false, Act::EventOrder};
-        events.segs = {"Story order", "Original"};
-        events.sel = g_s.story_event_order ? 0 : 1;
-        r.push_back(events);
-        r.push_back({Kind::Header, "No Gacha Popups"});
-        Row popups{Kind::Segments, "", false, Act::NoGachaPopups};
-        popups.segs = {"On", "Off"};
-        popups.sel = g_s.no_gacha_popups ? 0 : 1;
-        r.push_back(popups);
+    case kGameplay:
+        // each language's name in itself, so either can be found from the other
+        header("Language / \xE8\xA8\x80\xE8\xAA\x9E");   // 言語
+        seg(Act::Language, {"English", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"}, app::lang::japanese() ? 1 : 0);   // 日本語
+        header("Summoning");
+        seg(Act::NoRandomGacha, {tr("No Random Gacha"), tr("Normal summons")}, g_s.no_random_gacha ? 0 : 1);
+        header("No Overleveling Bosses (Hard Mode)");
+        seg(Act::HardMode, {tr("Hard Mode"), tr("Off")}, g_s.hard_mode ? 0 : 1);
+        header("Event order");
+        seg(Act::EventOrder, {tr("Story order"), tr("Original")}, g_s.story_event_order ? 0 : 1);
+        header("No Gacha Popups");
+        seg(Act::NoGachaPopups, {tr("On"), tr("Off")}, g_s.no_gacha_popups ? 0 : 1);
+        header("Hide settings menu button by default");
+        seg(Act::HideButton, {tr("On"), tr("Off")}, g_s.hide_menu_button ? 0 : 1);
         break;
-    }
     case kSaves:
         if (g_saves_root.empty()) {
-            r.push_back({Kind::Header, "Import save data"});
-            r.push_back({Kind::Note, "Available once the game files are set up."});
+            header("Import save data");
+            note(tr("Available once the game files are set up."));
             break;
         }
         if (g_game_running) {   // the slots: the one being played is marked; a click changes to another
             const int n = static_cast<int>(g_slots.size()), pages = std::max(1, (n + kSlotsPerPage - 1) / kSlotsPerPage);
             g_slot_page = std::clamp(g_slot_page, 0, pages - 1);
-            r.push_back({Kind::Header, pages > 1 ? "Save slots   (page " + std::to_string(g_slot_page + 1) + " / " +
-                                                       std::to_string(pages) + ")"
-                                                 : "Save slots"});
+            r.push_back({Kind::Header, pages > 1 ? trf("Save slots   (page {0} / {1})",
+                                                       {std::to_string(g_slot_page + 1), std::to_string(pages)})
+                                                 : tr("Save slots")});
             for (int i = g_slot_page * kSlotsPerPage; i < std::min(n, (g_slot_page + 1) * kSlotsPerPage); ++i) {
                 const app::slots::Slot& s = g_slots[static_cast<std::size_t>(i)];
-                Row row{Kind::Slot, s.label, s.id == g_playing_slot, Act::Slot};
-                row.segs = {s.player.empty() ? (s.imported ? "from phone" : "new game")
-                                             : s.player + (s.rank > 0 ? "   Rank " + std::to_string(s.rank) : ""),
+                Row row{Kind::Slot, app::slots::shown_label(s.label), s.id == g_playing_slot, Act::Slot};
+                row.segs = {s.player.empty() ? tr(s.imported ? "from phone" : "new game")
+                            : s.rank > 0     ? trf("{0}   Rank {1}", {s.player, std::to_string(s.rank)})
+                                             : s.player,
                             s.id};
                 r.push_back(row);
             }
-            if (pages > 1) {
-                Row nav{Kind::Segments, "", false, Act::SlotPage};
-                nav.segs = {"\xE2\x97\x80  Prev", "Next  \xE2\x96\xB6"};
-                r.push_back(nav);
-            }
-            r.push_back({Kind::Button, "Start a new save...", false, Act::NewSave});
-            r.push_back({Kind::Note, g_slot_status.empty() ? "Changing the save restarts the game." : g_slot_status});
+            if (pages > 1) seg(Act::SlotPage, {tr("\xE2\x97\x80  Prev"), tr("Next  \xE2\x96\xB6")}, -1);
+            r.push_back({Kind::Button, tr("Start a new save..."), false, Act::NewSave});
+            note(g_slot_status.empty() ? tr("Changing the save restarts the game.") : g_slot_status);
         }
-        r.push_back({Kind::Header, "Import save data"});
-        r.push_back({Kind::Button, g_import_busy ? "Choosing a folder..." : "Import save data from your phone...", false,
+        header("Import save data");
+        r.push_back({Kind::Button, g_import_busy ? tr("Choosing a folder...") : tr("Import save data from your phone..."), false,
                      g_import_busy ? Act::None : Act::ImportSave});
         if (g_import_status.empty()) {
-            r.push_back({Kind::Note, "Choose the folder copied from your phone:"});
-            r.push_back({Kind::Note, "Android/data/com.dena.a12021245/files"});
-            r.push_back({Kind::Note, "The save becomes a new save slot."});
+            note(tr("Choose the folder copied from your phone:"));
+            note("Android/data/com.dena.a12021245/files");
+            note(tr("The save becomes a new save slot."));
         }
-        for (const std::string& line : g_import_status) r.push_back({Kind::Note, line});
+        for (const std::string& line : g_import_status) note(line);
         break;
-    case kCheats: {
-        r.push_back({Kind::Header, "Stamina"});
-        Row ap{Kind::Segments, "", false, Act::InfiniteSt};
-        ap.segs = {"Infinite ST", "Normal"};
-        ap.sel = g_s.infinite_st ? 0 : 1;
-        r.push_back(ap);
-        r.push_back({Kind::Header, "\xE3\x82\xBD\xE3\x83\x94\xE3\x82\xA2 shop"});   // ソピア
-        Row sopia{Kind::Segments, "", false, Act::FreeSopia};
-        sopia.segs = {"Free", "Normal"};
-        sopia.sel = g_s.free_sopia_shop ? 0 : 1;
-        r.push_back(sopia);
-        if (g_s.free_sopia_shop) r.push_back({Kind::Note, "Buy anything there without spending \xE3\x82\xBD\xE3\x83\x94\xE3\x82\xA2."});
-        r.push_back({Kind::Header, "Unit levels"});
+    case kCheats:
+        header("Stamina");
+        seg(Act::InfiniteSt, {tr("Infinite ST"), tr("Normal")}, g_s.infinite_st ? 0 : 1);
+        header("\xE3\x82\xBD\xE3\x83\x94\xE3\x82\xA2 shop");   // ソピア
+        seg(Act::FreeSopia, {tr("Free"), tr("Normal")}, g_s.free_sopia_shop ? 0 : 1);
+        if (g_s.free_sopia_shop) note(tr("Buy anything there without spending \xE3\x82\xBD\xE3\x83\x94\xE3\x82\xA2."));
+        header("Unit levels");
         if (!g_game_running) {
-            r.push_back({Kind::Note, "Available while playing."});
+            note(tr("Available while playing."));
         } else {
-            Row all{Kind::Segments, "", false, Act::MaxAll};
-            all.segs = {"Max all unit levels", "Normal"};
-            all.sel = g_max_all ? 0 : 1;
-            r.push_back(all);
-            r.push_back({Kind::Button, "Max a unit's level...", false, Act::UnitList});
-            if (!g_cmd_status.empty()) r.push_back({Kind::Note, g_cmd_status});
+            seg(Act::MaxAll, {tr("Max all unit levels"), tr("Normal")}, g_max_all ? 0 : 1);
+            r.push_back({Kind::Button, tr("Max a unit's level..."), false, Act::UnitList});
+            if (!g_cmd_status.empty()) note(app::lang::tr_message(g_cmd_status));
         }
-        r.push_back({Kind::Header, "Story Mode"});
-        r.push_back({Kind::Option, "Enable Story Mode (Skips Gameplay)", g_s.story_mode, Act::StoryMode});
-        r.push_back({Kind::Note, "The game's story reader: every main-story"});
-        r.push_back({Kind::Note, "chapter, no battles (your save is unchanged)."});
-        r.push_back({Kind::Note, "Off: re-read only the story you've played."});
-        r.push_back({Kind::Note, "Cheats only change this PC's save."});
+        header("Story Viewer");
+        r.push_back({Kind::Option, tr("Unlock Story Viewer"), g_s.story_mode, Act::StoryMode});
+        note(tr("Unlocks the entire story for reading via the in-game story reader."));
         break;
-    }
     default:
         break;
     }
-    r.push_back({Kind::Button, "Close   (F1)", false, Act::Close});
+    r.push_back({Kind::Button, tr("Close   (F1)"), false, Act::Close});
     return r;
 }
 
@@ -366,6 +353,10 @@ void render_button() {
         g_bw = g_bh = 0;
         return;
     }
+    if (g_s.hide_menu_button && !g_button_hover) {   // hidden until the mouse comes near (its spot still opens the menu)
+        gles::clear_overlay(gles::kLayerMenu);
+        return;
+    }
     const int w = static_cast<int>(g_bw), h = static_cast<int>(g_bh), t = std::max(1, static_cast<int>(2 * g_k));
     Img px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
     boxed(px, w, h, kButton, kGold, t);
@@ -376,25 +367,29 @@ void render_button() {
 }
 
 std::string fit_text(int size, const std::string& s, float width);
+std::vector<std::string> wrap_text(int size, const std::string& s, float width);
 void frame_box(Img& px, int w, int h, float x0, float y0, float x1, float y1, std::uint32_t border, std::uint32_t inside, int t);
 
 void render_panel() {
-    const std::vector<Row> rows = page_rows();
+    std::vector<Row> rows = page_rows();
     const int fs = static_cast<int>(28 * g_k), tab_fs = static_cast<int>(27 * g_k), title_fs = static_cast<int>(40 * g_k);
     const float pad = 22 * g_k, row_h = 46 * g_k, note_h = 36 * g_k, header_h = 50 * g_k;
     // a save slot's row: "o label   details ..... [Delete]"
     const int slot_fs = static_cast<int>(23 * g_k), del_fs = static_cast<int>(22 * g_k);
-    const float del_w = measure(del_fs, "Delete") + 24 * g_k;
+    const std::string del_label = tr("Delete"), playing = tr("playing");
+    const float del_w = measure(del_fs, del_label) + 24 * g_k;
     auto slot_label = [&](const Row& r) {
         return (r.selected ? "\xE2\x97\x8F " : "\xE2\x97\x8B ") + fit_text(fs, r.text, kSlotLabelW * g_k);
     };
     auto slot_detail = [&](const Row& r) { return fit_text(slot_fs, r.segs.empty() ? "" : r.segs[0], kSlotDetailW * g_k); };
-    // width: tabs, rows
+    // width: tabs, rows (notes are wrapped to it)
     float tabs_w = 0;
-    for (const char* t : kTabs) tabs_w += measure(tab_fs, t) + 26 * g_k;
+    for (const char* t : kTabs) tabs_w += measure(tab_fs, tr(t)) + 26 * g_k;
     float widest = tabs_w;
     for (const Row& r : rows) {
-        if (r.kind == Kind::Segments) {
+        if (r.kind == Kind::Note) {
+            continue;
+        } else if (r.kind == Kind::Segments) {
             float sw = 0;
             for (const auto& sg : r.segs) sw += measure(fs, sg) + 34 * g_k;
             widest = std::max(widest, sw + 20 * g_k);
@@ -406,6 +401,18 @@ void render_panel() {
         }
     }
     g_pwid = std::max(420 * g_k, widest + 2 * pad);
+    {
+        const float note_w = g_pwid - 2 * pad - 10 * g_k;
+        std::vector<Row> laid;
+        for (Row& r : rows) {
+            if (r.kind != Kind::Note) {
+                laid.push_back(std::move(r));
+                continue;
+            }
+            for (std::string& line : wrap_text(static_cast<int>(24 * g_k), r.text, note_w)) laid.push_back({Kind::Note, std::move(line)});
+        }
+        rows = std::move(laid);
+    }
     float height = pad + title_fs + 18 * g_k + tab_fs + 30 * g_k;
     for (const Row& r : rows) height += r.kind == Kind::Header ? header_h : r.kind == Kind::Note ? note_h : row_h;
     g_phgt = height + pad;
@@ -415,7 +422,7 @@ void render_panel() {
     Img px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
     boxed(px, w, h, kPanel, kGold, t);
     float y = pad;
-    text(px, w, h, pad, y, title_fs, "Settings", kTitle);
+    text(px, w, h, pad, y, title_fs, tr("Settings"), kTitle);
     y += title_fs + 18 * g_k;
     // tabs
     g_tab_x.clear();
@@ -423,10 +430,11 @@ void render_panel() {
     g_tab_y1 = y + tab_fs + 14 * g_k;
     float x = pad;
     for (int i = 0; i < kTabCount; ++i) {
-        const float tw = measure(tab_fs, kTabs[i]);
+        const std::string tab = tr(kTabs[i]);
+        const float tw = measure(tab_fs, tab);
         if (i == g_tab) fill(px, w, h, static_cast<int>(x - 8 * g_k), static_cast<int>(g_tab_y0), static_cast<int>(x + tw + 8 * g_k),
                              static_cast<int>(g_tab_y1), kHilite);
-        text(px, w, h, x, y, tab_fs, kTabs[i], i == g_tab ? kTitle : kText);
+        text(px, w, h, x, y, tab_fs, tab, i == g_tab ? kTitle : kText);
         if (i == g_tab) fill(px, w, h, static_cast<int>(x - 8 * g_k), static_cast<int>(g_tab_y1) - t * 2,
                              static_cast<int>(x + tw + 8 * g_k), static_cast<int>(g_tab_y1), kGold);
         g_tab_x.push_back({x - 13 * g_k, x + tw + 13 * g_k});
@@ -477,10 +485,10 @@ void render_panel() {
                  slot_detail(r), kDim);
             const float x1 = static_cast<float>(w) - pad, ty = y + (rh - static_cast<float>(del_fs)) / 2;
             if (r.selected) {
-                text(px, w, h, x1 - measure(del_fs, "playing"), ty, del_fs, "playing", kGold);
+                text(px, w, h, x1 - measure(del_fs, playing), ty, del_fs, playing, kGold);
             } else {
                 frame_box(px, w, h, x1 - del_w, y + 6 * g_k, x1, y + rh - 6 * g_k, kRed, kButton, t);
-                text(px, w, h, x1 - del_w + 12 * g_k, ty, del_fs, "Delete", kRedText);
+                text(px, w, h, x1 - del_w + 12 * g_k, ty, del_fs, del_label, kRedText);
                 seg_x.push_back({x1 - del_w, x1});
             }
         }
@@ -535,7 +543,7 @@ void render_unit_dialog() {
     g_dlg_hits.clear();
     const float pad = 26 * k;
     const int title_fs = static_cast<int>(36 * k), name_fs = static_cast<int>(24 * k), fs = static_cast<int>(22 * k);
-    text(px, w, h, pad, pad, title_fs, "Max a unit's level", kTitle);
+    text(px, w, h, pad, pad, title_fs, tr("Max a unit's level"), kTitle);
     // close (x)
     const float cs = 52 * k, cx0 = static_cast<float>(w) - pad - cs, cy0 = pad - 8 * k;
     frame_box(px, w, h, cx0, cy0, cx0 + cs, cy0 + cs, 0x3A2C4E, kButton, t);
@@ -543,9 +551,10 @@ void render_unit_dialog() {
     text(px, w, h, cx0 + (cs - xw) / 2, cy0 + (cs - 34 * k) / 2 - 2 * k, static_cast<int>(34 * k), "\xC3\x97", kText);
     g_dlg_hits.push_back({cx0, cy0, cx0 + cs, cy0 + cs, 3, 0});
     float y = pad + title_fs + 12 * k;
-    std::string sub = g_max_all ? "Max all unit levels is on: every unit is maxed."
-                                : "Click a unit to max it (highest evolution, Lv 80); click it again to put it back.";
-    if (!g_units.empty()) sub = std::to_string(g_units.size()) + " units.   " + sub;
+    std::string sub = tr(g_max_all ? "Max all unit levels is on: every unit is maxed."
+                                   : "Click a unit to max it (highest evolution, Lv 80); click it again to put it back.");
+    if (!g_units.empty()) sub = trf("{0} units.", {std::to_string(g_units.size())}) + "   " + sub;
+    const std::string status = app::lang::tr_message(g_dlg_status);   // kept in English (also the game's answers)
     sub = fit_text(fs, sub, static_cast<float>(w) - 2 * pad);
     text(px, w, h, pad, y, fs, sub, kDim);
     y += fs + 22 * k;
@@ -557,7 +566,7 @@ void render_unit_dialog() {
     const int pages = unit_pages();
     g_unit_page = std::clamp(g_unit_page, 0, pages - 1);
     if (g_units.empty()) {
-        const std::string msg = g_dlg_status.empty() ? "No units." : g_dlg_status;
+        const std::string msg = g_dlg_status.empty() ? tr("No units.") : status;
         text(px, w, h, (static_cast<float>(w) - measure(fs, msg)) / 2, (y + gy1) / 2 - fs / 2.0f, fs, msg, kText);
     }
     static const std::string kRe = "\xEF\xBC\x88Re\xEF\xBC\x89";   // "(Re)" the game patch adds to Regenerate versions
@@ -578,16 +587,16 @@ void render_unit_dialog() {
         }
         const float tx = x0 + 14 * k, ty = y0 + (ch - name_fs - fs - 10 * k) / 2;
         text(px, w, h, tx, ty, name_fs, fit_text(name_fs, name, cw - 28 * k), kTextOn);
-        const std::string line = pending   ? (g_pending_off ? "Putting back..." : "Maxing...")
-                                 : natural ? "Lv 80   MAX"
-                                 : on      ? "ON   (was Lv " + std::to_string(u.own_level) + ")"
+        const std::string line = pending   ? tr(g_pending_off ? "Putting back..." : "Maxing...")
+                                 : natural ? std::string("Lv 80   MAX")
+                                 : on      ? trf("ON   (was Lv {0})", {std::to_string(u.own_level)})
                                            : "Lv " + std::to_string(u.level) + " / " + std::to_string(u.max_level);
         text(px, w, h, tx, ty + name_fs + 10 * k, fs, fit_text(fs, tag + line, cw - 28 * k), (on || natural) && !pending ? kGold : kDim);
         g_dlg_hits.push_back({x0, y0, x0 + cw, y0 + ch, 0, u.id});
     }
     // status line, then  [<]  Page n / m  [>]
     if (!g_dlg_status.empty() && !g_units.empty())
-        text(px, w, h, pad, gy1 + 10 * k, fs, fit_text(fs, g_dlg_status, static_cast<float>(w) - 2 * pad), kText);
+        text(px, w, h, pad, gy1 + 10 * k, fs, fit_text(fs, status, static_cast<float>(w) - 2 * pad), kText);
     const float fy0 = static_cast<float>(h) - pad - footer + 8 * k, fy1 = static_cast<float>(h) - pad;
     const float bw = 150 * k;
     const bool can_prev = g_unit_page > 0, can_next = g_unit_page + 1 < pages;
@@ -598,29 +607,47 @@ void render_unit_dialog() {
         text(px, w, h, x0 + (bw - lw) / 2, fy0 + (fy1 - fy0 - arrow_fs) / 2, arrow_fs, label, enabled ? kTextOn : kDim);
         if (enabled) g_dlg_hits.push_back({x0, fy0, x0 + bw, fy1, kind, 0});
     };
-    nav_button(pad, "\xE2\x97\x80  Prev", can_prev, 1);
-    nav_button(static_cast<float>(w) - pad - bw, "Next  \xE2\x96\xB6", can_next, 2);
-    const std::string page = "Page " + std::to_string(g_unit_page + 1) + " / " + std::to_string(pages);
+    nav_button(pad, tr("\xE2\x97\x80  Prev"), can_prev, 1);
+    nav_button(static_cast<float>(w) - pad - bw, tr("Next  \xE2\x96\xB6"), can_next, 2);
+    const std::string page = trf("Page {0} / {1}", {std::to_string(g_unit_page + 1), std::to_string(pages)});
     text(px, w, h, (static_cast<float>(w) - measure(fs, page)) / 2, fy0 + (fy1 - fy0 - fs) / 2, fs, page, kText);
     publish(px, w, h, g_dx, g_dy);
 }
 
-// Words of `s` on lines no wider than `width`.
+// Lines of `s` no wider than `width`: broken at spaces, or between characters in text without spaces
+// (Japanese; a line does not start with closing punctuation such as 、。」).
 std::vector<std::string> wrap_text(int size, const std::string& s, float width) {
+    auto closing = [](std::uint32_t c) {
+        static const std::u32string k = U"、。，．・：；？！ー」』）】〉》ぁぃぅぇぉっゃゅょァィゥェォッャュョ…,.:;!?)";
+        return k.find(static_cast<char32_t>(c)) != std::u32string::npos;
+    };
     std::vector<std::string> lines;
-    std::string line;
-    for (std::size_t p = 0; p < s.size();) {
-        std::size_t e = s.find(' ', p);
-        if (e == std::string::npos) e = s.size();
-        const std::string word = s.substr(p, e - p);
-        p = e + 1;
-        if (!line.empty() && measure(size, line + " " + word) > width) {
-            lines.push_back(line);
-            line.clear();
+    const std::vector<std::uint32_t> cps = java::utf8_decode(s);
+    std::size_t start = 0;
+    while (start < cps.size()) {
+        // the longest piece that fits (at least one character)
+        std::size_t end = start + 1;
+        while (end < cps.size() &&
+               measure(size, java::utf8_encode(std::vector<std::uint32_t>(cps.begin() + static_cast<std::ptrdiff_t>(start),
+                                                                          cps.begin() + static_cast<std::ptrdiff_t>(end + 1)))) <= width)
+            ++end;
+        std::size_t cut = end;
+        if (end < cps.size()) {
+            std::size_t sp = end;
+            while (sp > start && cps[sp] != ' ') --sp;
+            if (sp > start) {
+                cut = sp;   // at the last space
+            } else {
+                while (cut < cps.size() && closing(cps[cut])) ++cut;   // punctuation stays on the line
+            }
         }
-        line += (line.empty() ? "" : " ") + word;
+        std::size_t e = cut;
+        while (e > start && cps[e - 1] == ' ') --e;
+        lines.push_back(java::utf8_encode(std::vector<std::uint32_t>(cps.begin() + static_cast<std::ptrdiff_t>(start),
+                                                                     cps.begin() + static_cast<std::ptrdiff_t>(e))));
+        start = cut;
+        while (start < cps.size() && cps[start] == ' ') ++start;
     }
-    if (!line.empty()) lines.push_back(line);
     return lines;
 }
 
@@ -633,32 +660,34 @@ struct Question {
 
 Question question_locked() {
     if (g_confirm == Confirm::MaxAll || g_confirm == Confirm::MaxUnit) {
-        Question q{"Max all unit levels", "Are you sure?", "This will break the game's intended flow and balance significantly.", "Yes"};
+        Question q{tr("Max all unit levels"), tr("Are you sure?"),
+                   tr("This will break the game's intended flow and balance significantly."), tr("Yes")};
         if (g_confirm == Confirm::MaxUnit) {
-            q.what = "Max a unit's level";
+            q.what = tr("Max a unit's level");
             for (const auto& u : g_units)
                 if (u.id == g_confirm_unit) q.what += ":   " + u.name;
         }
         return q;
     }
     if (g_confirm == Confirm::NewSave)
-        return {"Save slots", "Start a new save?",
-                "The game restarts with a new game from the prologue, in a new save slot. The save you are playing now is kept.",
-                "Start"};
+        return {tr("Save slots"), tr("Start a new save?"),
+                tr("The game restarts with a new game from the prologue, in a new save slot. The save you are playing now is kept."),
+                tr("Start")};
     std::string name = g_confirm_slot, who;
     for (const auto& s : g_slots) {
         if (s.id != g_confirm_slot) continue;
-        name = s.label;
-        if (!s.player.empty()) who = s.player + (s.rank > 0 ? ", Rank " + std::to_string(s.rank) : "") + ". ";
+        name = app::slots::shown_label(s.label);
+        if (!s.player.empty())
+            who = s.rank > 0 ? trf("{0}, Rank {1}. ", {s.player, std::to_string(s.rank)}) : trf("{0}. ", {s.player});
     }
-    name = "\"" + name + "\"";
     if (g_confirm == Confirm::SwitchSlot)
-        return {"Save slots", "Change to " + name + "?",
-                "The game restarts and opens that save. The save you are playing now is kept.", "Change"};
+        return {tr("Save slots"), trf("Change to \"{0}\"?", {name}),
+                tr("The game restarts and opens that save. The save you are playing now is kept."), tr("Change")};
     if (g_confirm == Confirm::DeleteSlot)
-        return {"Save slots", "Delete " + name + "?", who + "The save is moved to the " + kTrash + ".", "Delete", true};
-    return {"Save slots", "Delete " + name + " permanently?", std::string("It could not be moved to the ") + kTrash + ".",
-            "Delete", true};
+        return {tr("Save slots"), trf("Delete \"{0}\"?", {name}), who + trf("The save is moved to the {0}.", {tr(kTrash)}),
+                tr("Delete"), true};
+    return {tr("Save slots"), trf("Delete \"{0}\" permanently?", {name}), trf("It could not be moved to the {0}.", {tr(kTrash)}),
+            tr("Delete"), true};
 }
 
 // The question before a max switch is turned on, or before the Saves page changes, starts or deletes
@@ -702,7 +731,7 @@ void render_confirm() {
         g_q_hits.push_back({x0, y, x0 + bw, y + bh, kind, 0});
     };
     button(static_cast<float>(w) - pad - 2 * bw - gap, q.yes, true, 4);
-    button(static_cast<float>(w) - pad - bw, "Cancel", false, 5);
+    button(static_cast<float>(w) - pad - bw, tr("Cancel"), false, 5);
     publish(px, w, h, g_qx, g_qy, gles::kLayerMenuDialog);
 }
 
@@ -787,7 +816,7 @@ void answer_slot_locked(Confirm what, const std::string& id) {
     if (g_restart) return;
     auto restart_into = [](const app::slots::Slot& s) {
         app::slots::set_current(g_saves_root, s.id);
-        g_slot_status = "Restarting into \"" + s.label + "\"...";
+        g_slot_status = trf("Restarting into \"{0}\"...", {app::slots::shown_label(s.label)});
         LOG_I("settings: restarting into save slot %s \"%s\"", s.id.c_str(), s.label.c_str());
         g_restart = true;
     };
@@ -799,7 +828,7 @@ void answer_slot_locked(Confirm what, const std::string& id) {
     refresh_slots_locked();
     const auto it = std::find_if(g_slots.begin(), g_slots.end(), [&](const app::slots::Slot& s) { return s.id == id; });
     if (it == g_slots.end() || id == g_playing_slot) {
-        g_slot_status = "That save is no longer there.";
+        g_slot_status = tr("That save is no longer there.");
         return;
     }
     const app::slots::Slot s = *it;
@@ -808,13 +837,14 @@ void answer_slot_locked(Confirm what, const std::string& id) {
         return;
     }
     const bool forever = what == Confirm::DeleteSlotForever;
+    const std::string label = app::slots::shown_label(s.label);
     if (app::slots::remove(s, forever)) {
-        g_slot_status = "\"" + s.label + "\" was " + (forever ? "deleted." : std::string("moved to the ") + kTrash + ".");
+        g_slot_status = forever ? trf("\"{0}\" was deleted.", {label}) : trf("\"{0}\" was moved to the {1}.", {label, tr(kTrash)});
     } else if (!forever) {   // no Recycle Bin for it: ask again
         g_confirm = Confirm::DeleteSlotForever;
         g_confirm_slot = id;
     } else {
-        g_slot_status = "\"" + s.label + "\" could not be deleted.";
+        g_slot_status = trf("\"{0}\" could not be deleted.", {label});
     }
     refresh_slots_locked();
 }
@@ -864,11 +894,20 @@ void save_changes() {
     if (g_s.story_mode != b.story_mode) out.story_mode = g_s.story_mode;
     if (g_s.free_sopia_shop != b.free_sopia_shop) out.free_sopia_shop = g_s.free_sopia_shop;
     if (g_s.no_gacha_popups != b.no_gacha_popups) out.no_gacha_popups = g_s.no_gacha_popups;
+    if (g_s.hide_menu_button != b.hide_menu_button) out.hide_menu_button = g_s.hide_menu_button;
     if (g_s.screen != b.screen) out.screen = g_s.screen;
+    if (g_s.language != b.language) out.language = g_s.language;
     app::save_settings(g_path, out);
 }
 
 void apply_volume() { audio::set_master_volume(g_s.mute ? 0.0f : static_cast<float>(g_s.volume) / 100.0f); }
+// The window background: "default" = artwork from the game's files (black until they are known),
+// "black", or the path of an image file.
+void apply_background() {
+    if (g_s.background == "black") gles::set_background("");
+    else if (g_s.background.empty() || g_s.background == "default") gles::set_background_image(g_art.w, g_art.h, g_art.rgba);
+    else gles::set_background(g_s.background);
+}
 
 void apply_locked(const Row& r, float rel_x, int seg) {
     switch (r.act) {
@@ -906,7 +945,7 @@ void apply_locked(const Row& r, float rel_x, int seg) {
     case Act::Background:
         if (seg < 0) return;
         g_s.background = seg == 1 ? "black" : "default";
-        gles::set_background(background_path(g_s.background));
+        apply_background();
         break;
     case Act::Volume:
         g_s.volume = std::clamp(g_s.volume + (rel_x < 0.5f ? -10 : 10), 0, 100);
@@ -954,10 +993,23 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         LOG_I("settings: screen shape %s (from the next start)",
               g_s.screen == app::Screen::Widescreen ? "widescreen" : g_s.screen == app::Screen::Phone ? "phone" : "tablet");
         break;
+    case Act::Language:   // this program's own screens change at once (the game itself is always Japanese)
+        if (seg < 0) return;
+        g_s.language = seg == 1 ? "japanese" : "english";
+        app::lang::set(seg == 1 ? app::lang::Lang::Japanese : app::lang::Lang::English);
+        g_slot_status.clear();     // (messages made in the other language)
+        g_import_status.clear();
+        LOG_I("settings: language %s", g_s.language.c_str());
+        break;
+    case Act::HideButton:   // applies when the menu closes (tick shows the button while the mouse is near it)
+        if (seg < 0) return;
+        g_s.hide_menu_button = seg == 0;
+        LOG_I("settings: hide the menu button %s", g_s.hide_menu_button ? "on" : "off");
+        break;
     case Act::StoryMode:   // a check box: each click flips it
         g_s.story_mode = !g_s.story_mode;
         app::bridge::write_options(g_s);
-        LOG_I("settings: story mode %s", g_s.story_mode ? "on" : "off");
+        LOG_I("settings: unlock story viewer %s", g_s.story_mode ? "on" : "off");
         break;
     case Act::MaxAll:   // a switch kept with the save: on asks first, off puts every unit back
         if (seg < 0 || g_cmd_seq > 0 || (seg == 0) == g_max_all) return;   // one command at a time
@@ -989,7 +1041,7 @@ void apply_locked(const Row& r, float rel_x, int seg) {
         if (g_restart || id.empty()) return;
         g_dirty = true;
         if (id == g_playing_slot) {
-            g_slot_status = "You are playing \"" + r.text + "\".";
+            g_slot_status = trf("You are playing \"{0}\".", {r.text});
             return;
         }
         g_confirm = seg == 0 ? Confirm::DeleteSlot : Confirm::SwitchSlot;
@@ -1018,26 +1070,31 @@ void apply_locked(const Row& r, float rel_x, int seg) {
 }
 }  // namespace
 
-void init(const std::string& settings_path, const app::Settings& s, const app::Settings& saved,
-          const std::string& default_background) {
+void init(const std::string& settings_path, const app::Settings& s, const app::Settings& saved) {
     std::lock_guard lk(g_mu);
     g_path = settings_path;
     g_s = s;
     g_saved = saved;
     g_session_start = s;
-    g_default_bg = default_background;
     g_s.cursor_speed = std::clamp(g_s.cursor_speed, 0, 2);
     g_running_render = s.render_scale;
     g_running_screen = s.screen;
     window::set_cursor_speed(kCursorSpeeds[g_s.cursor_speed]);
     apply_volume();
+    apply_background();
     g_dirty = true;
 }
 
-std::string background_path(const std::string& setting) {
-    if (setting == "black") return "";
-    if (setting.empty() || setting == "default") return g_default_bg;
-    return setting;
+void set_game_art(const std::string& data_dir) {
+    {
+        std::lock_guard lk(g_mu);
+        if (data_dir.empty() || data_dir == g_art_dir) return;
+        g_art_dir = data_dir;
+    }
+    app::game_art::Image art = app::game_art::window_background(data_dir);   // ~0.1 s, outside the lock
+    std::lock_guard lk(g_mu);
+    g_art = std::move(art);
+    apply_background();
 }
 
 namespace {
@@ -1053,12 +1110,12 @@ void finish_import_locked() {
     if (why.empty()) why = app::slots::import_save(g_saves_root, files, &slot);
     if (!why.empty()) {
         LOG_W("settings: save import from %s: %s", g_import_folder.c_str(), why.c_str());
-        g_import_status = {"No Megido 72 save was found there.", "Choose the files folder from your phone",
-                           "(it contains _xxx_user_data)."};
+        g_import_status = {tr("No Megido 72 save was found there."),
+                           tr("Choose the files folder from your phone (it contains _xxx_user_data).")};
         return;
     }
-    g_import_status = {"Imported as \"" + slot.label + "\"."};
-    if (g_game_running) g_import_status.push_back("Choose it under Save slots to play it.");
+    g_import_status = {trf("Imported as \"{0}\".", {app::slots::shown_label(slot.label)})};
+    if (g_game_running) g_import_status.push_back(tr("Choose it under Save slots to play it."));
 }
 }  // namespace
 
@@ -1083,7 +1140,7 @@ void start_import_picker() {
         start = g_pick_start;
     }
     LOG_I("settings: import save data - choosing a folder");
-    window::pick_folder_async("Select your save data (com.dena.a12021245/files from your phone)", start, [](const std::string& folder) {
+    window::pick_folder_async(tr("Select your save data (com.dena.a12021245/files from your phone)"), start, [](const std::string& folder) {
         std::lock_guard lk(g_mu);
         g_import_folder = folder;
         g_import_done = true;
@@ -1121,6 +1178,14 @@ void tick() {
     int pw = 0, ph = 0;
     window::drawable_size(&pw, &ph);
     if (pw != g_pw || ph != g_ph || window::fullscreen() != g_fs) g_dirty = true;
+    if (g_s.hide_menu_button && !g_open) {   // the hidden button: shown while the mouse is near it
+        float mx = 0, my = 0;
+        const bool hover = window::mouse_pixels(&mx, &my) && button_area(mx, my);
+        if (hover != g_button_hover) {
+            g_button_hover = hover;
+            g_dirty = true;
+        }
+    }
     if (!g_dirty) return;
     g_dirty = false;
     render_locked();

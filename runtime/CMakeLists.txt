@@ -83,8 +83,10 @@ add_executable(m72host
     src/ui/toast.cpp
     src/ui/settings_menu.cpp
     src/app/settings.cpp
+    src/app/lang.cpp
     src/app/game_bridge.cpp
     src/app/game_files.cpp
+    src/app/game_art.cpp
     src/app/save_slots.cpp
     src/ui/launcher.cpp
     src/media/movie.cpp
@@ -168,11 +170,11 @@ if(M72_WITH_FFMPEG)
     endif()
 endif()
 
-# Window background artwork (original placeholder, tools/scripts/make_background.py), the window
-# icon and the UI font (M PLUS 1p subset, SIL OFL; tools/scripts/make_ui_font.py), next to the exe.
+# The window icon and the UI font (M PLUS 1p subset, SIL OFL; tools/scripts/make_ui_font.py), next to
+# the exe. (The window background is read from the player's game files: src/app/game_art.cpp.)
 add_custom_command(TARGET m72host POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:m72host>/assets"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/assets/background.jpg"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png" "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui_font.ttf"
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui_font_OFL.txt" "$<TARGET_FILE_DIR:m72host>/assets")
 

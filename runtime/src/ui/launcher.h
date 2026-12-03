@@ -5,6 +5,7 @@
 // straight into the save in use and slots are changed in Settings > Saves; the launcher only shows
 // with --launcher (e.g. when that save does not load). Drawn in the launcher's look with the
 // program's UI font. Main thread only; the game's runtime is not running yet (gles::present_host).
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,7 +16,8 @@ namespace m72::ui::launcher {
 
 // Testing: scripted input for all of these screens, in order: "wait:FRAMES", "tap:X:Y" (720x1280
 // design space), "key:back", "key:enter", "menu" (F1), "click:X:Y" (window pixels, for the Settings
-// menu), "shot:FILE" (window capture).
+// menu), "mouse:X:Y" (the mouse pointer from now on, window pixels; -1:-1 = outside), "shot:FILE"
+// (window capture).
 void set_script(const std::vector<std::string>& steps);
 
 struct Options {
@@ -39,6 +41,9 @@ struct Dialog {
     bool danger = false;                                // the first button deletes something (red)
 };
 int ask(const Dialog& d);
+// The same, with the dialog made by `make`: made again when the language is changed meanwhile (the
+// Settings menu is open over these screens too).
+int ask(const std::function<Dialog()>& make);
 
 // Progress screen (main thread; call again to update). fraction < 0: no bar. Returns false once the
 // player closed the window.

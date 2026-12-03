@@ -1002,7 +1002,7 @@ GLuint g_ov_fbo = 0;
 
 // ---- window background ----
 struct Background {
-    std::shared_ptr<std::vector<std::uint8_t>> rgba;   // pending upload (decoded by set_background)
+    std::shared_ptr<const std::vector<std::uint8_t>> rgba;   // pending upload (set_background / _image)
     int w = 0, h = 0;
     std::uint64_t version = 0;
 } g_bg;
@@ -1294,6 +1294,18 @@ void clear_overlay(int layer) {
     g_ov[layer].active = false;
     g_ov[layer].img.rgba.reset();
 }
+bool set_background_image(int w, int h, std::shared_ptr<const std::vector<std::uint8_t>> rgba) {
+    if (w <= 0 || h <= 0 || !rgba || rgba->size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4) {
+        rgba.reset();
+        w = h = 0;
+    }
+    std::lock_guard lk(g_bg_mu);
+    g_bg.rgba = std::move(rgba);
+    g_bg.w = w;
+    g_bg.h = h;
+    ++g_bg.version;
+    return g_bg.rgba != nullptr;
+}
 bool set_background(const std::string& path) {
     std::shared_ptr<std::vector<std::uint8_t>> px;
     int w = 0, h = 0;
@@ -1313,12 +1325,9 @@ bool set_background(const std::string& path) {
             LOG_W("background: cannot load %s", path.c_str());
         }
     }
-    std::lock_guard lk(g_bg_mu);
-    g_bg.rgba = px;
-    g_bg.w = w;
-    g_bg.h = h;
-    ++g_bg.version;
-    return px != nullptr || path.empty() || path == "black";
+    const bool ok = px != nullptr || path.empty() || path == "black";
+    set_background_image(w, h, std::move(px));
+    return ok;
 }
 bool on_gl_thread() { return g_real && t_current; }
 void set_frame_pacer(void (*fn)()) { g_pacer = fn; }

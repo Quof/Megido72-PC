@@ -10,13 +10,12 @@
 namespace m72::ui::settings_menu {
 
 // Applies the saved settings (volume, cursor speed, background) and remembers where to save them.
-// default_background: the built-in artwork (used when the setting is "default").
 // `effective`: settings in use (incl. command-line overrides); `saved`: settings.ini as loaded. Only
 // what the player changes in the menu is written back.
-void init(const std::string& settings_path, const app::Settings& effective, const app::Settings& saved,
-          const std::string& default_background);
-// Resolves a background setting to an image path ("" = black).
-std::string background_path(const std::string& setting);
+void init(const std::string& settings_path, const app::Settings& effective, const app::Settings& saved);
+// The player's game data folder is known: reads the window background artwork from it (the
+// "default" background, black until then). Any thread; once per folder.
+void set_game_art(const std::string& data_dir);
 
 void tick();                                       // main thread
 bool on_click(int action, float px, float py);     // window pixels; true = consumed (not for the game)

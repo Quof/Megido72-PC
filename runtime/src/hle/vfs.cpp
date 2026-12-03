@@ -9,6 +9,7 @@
 #include <fstream>
 #include <thread>
 
+#include "app/lang.h"
 #include "core/cpu.h"
 #include "core/hle.h"
 #include "core/log.h"
@@ -313,7 +314,7 @@ void Vfs::note_write_failed(const std::string& host_path) {
     const auto now = std::chrono::steady_clock::now();
     if (last_toast != std::chrono::steady_clock::time_point{} && now - last_toast < std::chrono::seconds(30)) return;
     last_toast = now;
-    ui::toast::show("Saving failed: the save could not be written. Is the disk full?", 8);
+    ui::toast::show(app::lang::tr("Saving failed: the save could not be written. Is the disk full?"), 8);
 }
 bool Vfs::write_failed(const std::string& host_path) {
     std::lock_guard lk(save_mu_);

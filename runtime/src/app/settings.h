@@ -14,7 +14,7 @@ struct Settings {
     int window_w = 1920, window_h = 1080;   // window size in pixels (presets: 720p ... 4K)
     bool fullscreen = false;
     bool native_scale = false;              // show the game at its own design size (1:1) when it fits
-    std::string background = "default";     // "default" (built-in artwork), "black", or an image path
+    std::string background = "default";     // "default" (art from the game files), "black", or an image path
     int volume = 100;                       // master volume 0..100
     bool mute = false;
     int cursor_speed = 1;                   // controller cursor: 0 slow, 1 normal, 2 fast
@@ -24,14 +24,17 @@ struct Settings {
                                             // shown 1:1 - sharpest text); else the pixel count of 720x1280 x
                                             // this (1, 1.5, 2, 3) in the screen's shape
     Screen screen = Screen::Tablet;         // the game's screen shape; applies at start
+    std::string language = "auto";          // this program's own screens: "english", "japanese", or
+                                            // "auto" = the system's language (the game is always Japanese)
     // Test modes (Settings menu: Gameplay / Cheats); the game patch reads them from the save area.
     bool no_random_gacha = true;            // one banner: a free 10-pull per completed quest map area / event
     bool infinite_st = true;                // stamina (ST) is never used up
     bool hard_mode = false;                 // No Overleveling Bosses: units capped at a quest's recommended level
     bool story_event_order = false;         // Event order: events listed in the main story's timeline, each
                                             // opening once the main-story chapter it comes after is cleared
-    bool story_mode = false;               // Story Mode: the quest map's story list has every main-story chapter
+    bool story_mode = false;                // Unlock Story Viewer: the quest map's story list has every main-story chapter
     bool no_gacha_popups = false;           // No Gacha Popups: no red "check this" badges, no first-time tutorial popups
+    bool hide_menu_button = false;          // the Settings menu button shows only while the mouse is near it
     bool free_sopia_shop = false;           // Cheats: the Sopia (ソピア) shop takes no Sopia
     // The player's game files, when not found next to the program (picked on first start).
     std::string game_package;               // the XAPK (or one of its split APKs / their folder)

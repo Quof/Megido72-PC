@@ -24,7 +24,6 @@ struct BootOptions {
     Settings saved_display;          // what settings.ini holds (the menu saves only what the player changes)
     bool background_window = false;         // --background: open behind other windows (testing)
     std::string settings_path;              // where the Display menu saves them
-    std::string default_background;         // built-in artwork
 };
 
 // Opens the game window with the display settings, the Settings menu and the background (main

@@ -60,7 +60,10 @@ F1 or the menu button (top right) = Settings.   F11 or Alt+Enter = fullscreen.
 
 SETTINGS (F1)
 -------------
-Gameplay:  No Random Gacha (on by default): one summon banner with a free 10-pull for every
+Gameplay:  Language: English or 日本語 (Japanese) for this program's own screens (the Settings
+           menu, first start, messages); the game itself is always Japanese. At first it follows
+           the system's language.
+           No Random Gacha (on by default): one summon banner with a free 10-pull for every
            completed quest map area (130 in the main story) or event (3 Megido you don't have +
            7 orbs you don't have).
            "Normal summons" brings back the game's own banners.
@@ -71,6 +74,8 @@ Gameplay:  No Random Gacha (on by default): one summon banner with a free 10-pul
            comes after. Events you have already started stay open.
            No Gacha Popups (off by default): no red "check this" badges on buttons and no
            first-time tutorial popups (Options > tutorials in the game still shows them).
+           Hide settings menu button by default (off by default): the menu button (top right)
+           only shows while the mouse is near it. F1 always opens the menu.
 Graphics:  window size, fullscreen, screen shape, render resolution (default 3x), anti-aliasing
            (default 4x), frame rate (default 60), background.
            Screen shape (applies at the next start): Tablet (default; 3:4, the game's own tablet
@@ -84,10 +89,10 @@ Saves:     your save slots: click another slot to change to it, "Start a new sav
 Cheats:    Infinite ST (on by default), max all unit levels, max a unit's level.
            ソピア shop: Free (off by default): buy anything in the ソピア交換所 without spending
            ソピア (prices are still shown; the shop shows 99999 ソピア while this is on).
-           Enable Story Mode (Skips Gameplay) (off by default): read the whole main story ahead.
-           The quest map's story list (ストーリーを読む) has every main-story chapter unlocked; the
-           game itself plays as usual and your save is not changed. While it is off, that list
-           only has the story you have played.
+           Unlock Story Viewer (off by default): unlocks the entire story for reading via the
+           in-game story reader (the quest map's ストーリーを読む list has every main-story
+           chapter); the game itself plays as usual and your save is not changed. While it is
+           off, that list only has the story you have played.
 
 
 IN THE GAME

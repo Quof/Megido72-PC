@@ -233,6 +233,31 @@ void minimize() {
 void set_cursor_speed(float v) { g_cursor_speed = v; }
 bool native_scale() { return g_native; }
 
+namespace {
+bool g_test_mouse = false;   // set_test_mouse (scripted tests)
+float g_test_mx = -1, g_test_my = -1;
+}  // namespace
+
+void set_test_mouse(float px, float py) {
+    g_test_mouse = true;
+    g_test_mx = px;
+    g_test_my = py;
+}
+
+bool mouse_pixels(float* px, float* py) {
+    if (g_test_mouse) {
+        *px = g_test_mx;
+        *py = g_test_my;
+        return g_test_mx >= 0 && g_test_my >= 0;
+    }
+    if (!g_win || SDL_GetMouseFocus() != g_win) return false;
+    float mx = 0, my = 0;
+    SDL_GetMouseState(&mx, &my);
+    *px = mx * density();
+    *py = my * density();
+    return true;
+}
+
 bool controller_cursor(float* x, float* y, bool* pressed) {
     *x = g_pad.x;
     *y = g_pad.y;

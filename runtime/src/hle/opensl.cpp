@@ -14,6 +14,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -26,6 +27,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/cpu.h"
@@ -191,8 +193,11 @@ float gain(const Player& p) {
 
 void bind(Player& p, bool on) {
     if (!p.stream || p.bound == on) return;
-    if (on) SDL_BindAudioStream(g_dev, p.stream);
-    else SDL_UnbindAudioStream(p.stream);
+    if (!on) SDL_UnbindAudioStream(p.stream);
+    else if (!SDL_BindAudioStream(g_dev, p.stream)) {
+        LOG_W("audio: player %d cannot start: %s", p.id, SDL_GetError());
+        return;   // (not bound: the next start tries again)
+    }
     p.bound = on;
 }
 
@@ -285,10 +290,36 @@ void start_thread() {
 void sl_ok(CallCtx& c) { c.ret(0); }
 void sl_void(CallCtx&) {}
 
+// Methods this file does not implement answer SL_RESULT_SUCCESS and do nothing. Each one logs the
+// first time the game calls it, so a feature the game relies on (stereo position, markers, ...) does
+// not go missing silently. Methods for which doing nothing is right use sl_ok directly.
+constexpr std::size_t kMaxStubs = 128;
+std::string g_stub_names[kMaxStubs];
+std::atomic<bool> g_stub_logged[kMaxStubs];
+template <std::size_t I> void sl_stub(CallCtx& c) {
+    if (!g_stub_logged[I].exchange(true)) LOG_I("OpenSL: the game calls %s, which does nothing here", g_stub_names[I].c_str());
+    c.ret(0);
+}
+template <std::size_t... I> constexpr std::array<HleFn, sizeof...(I)> make_stubs(std::index_sequence<I...>) {
+    return {&sl_stub<I>...};
+}
+
 struct RegisterSl {
     RegisterSl() {
+        static constexpr auto stubs = make_stubs(std::make_index_sequence<kMaxStubs>{});
+        std::size_t n = 0;
         for (auto& [kind, fns] : itf_methods())
-            for (const char* f : fns) hle_register(("SL::" + kind + "::" + f).c_str(), sl_ok);
+            for (const char* f : fns) {
+                const std::string name = "SL::" + kind + "::" + f;
+                if (n < kMaxStubs) {
+                    g_stub_names[n] = name;
+                    hle_register(name.c_str(), stubs[n++]);
+                } else hle_register(name.c_str(), sl_ok);
+            }
+        // nothing to do in this implementation: objects are usable as soon as they exist
+        for (const char* f : {"SL::OBJECT::Realize", "SL::OBJECT::Resume", "SL::OBJECT::SetPriority",
+                              "SL::SL_IID_ANDROIDCONFIGURATION::SetConfiguration"})
+            hle_register(f, sl_ok);
         hle_register("SL::OBJECT::AbortAsyncOperation", sl_void);
     }
 } g_register_sl;
@@ -329,6 +360,7 @@ void bq_clear(CallCtx& c) {
         p->pull_logged = false;
         dump_close(*p);
         p->pending.clear();
+        p->play_index = 0;            // like OpenSL: Clear restarts the buffer count
         ++p->gen;
         p->put = p->consumed_base = 0;
         p->play_since = steady::now();

@@ -51,6 +51,17 @@ void attach_parent_console() {
     freopen_s(&f, "CONOUT$", "w", stderr);
 }
 
+std::string ui_language() {
+    // the display language (Settings > Time & language > Windows display language)
+    const LANGID id = GetUserDefaultUILanguage();
+    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+    if (LCIDToLocaleName(MAKELCID(id, SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0) <= 0)
+        return PRIMARYLANGID(id) == LANG_JAPANESE ? "ja" : "";
+    std::string out;
+    for (const wchar_t* p = name; *p; ++p) out += static_cast<char>(*p < 0x80 ? *p : '?');   // ASCII ("ja-JP")
+    return out;
+}
+
 std::string user_data_dir() {
     const wchar_t* app = _wgetenv(L"APPDATA");
     if (!app || !*app) return executable_dir();
