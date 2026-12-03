@@ -50,13 +50,15 @@ Later starts go straight into your save. Settings, saves and the log stay in the
 ## Features
 
 * The game in a resizable window or fullscreen, with higher render resolution, anti-aliasing and
-  frame-rate settings.
+  frame-rate settings, framed by the game's own story artwork (read from your game files).
+* The program's own menus and screens in English or 日本語 (the game itself stays Japanese).
 * Screen shapes: **Tablet** (the game's own 3:4 layout, default), **Phone** (the original 720×1280)
   or **Widescreen** (beta, fills the whole window).
 * Mouse, keyboard and controller input; text entry with the PC keyboard and IME.
 * Save slots, and importing your phone's save at any time.
 * Optional gameplay changes (Settings > Gameplay): No Random Gacha, No Overleveling Bosses (Hard
-  Mode), events in story order, no gacha popups.
+  Mode), events in story order, no gacha popups, a menu button that only shows when the mouse is
+  near it.
 * Optional cheats (Settings > Cheats): Infinite ST, max unit levels, a free ソピア shop, and
   unlocking the whole main story for reading.
 
