@@ -5,6 +5,8 @@
 An unofficial PC port of the offline version of Megido 72. This repository contains ONLY the PC program that interprets the game files, NOT the game itself. 
 Users will need to provide their own Megido game data.
 
+This is a *beta version,* 0.45, and is expected to have issues. If you encounter one such issue please put up a GitHub issue report and/or message me and I'll look into it.
+
 ## Download
 
 You can get the latest version from the [Releases](../../releases/latest) page.
