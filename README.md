@@ -1,5 +1,7 @@
 # Megido 72 / メギド７２ for PC
 
+![Megido 72 for PC: the title screen](docs/images/title-screen.jpg)
+
 An unofficial PC port of the offline version of Megido 72. This repository contains ONLY the PC program that interprets the game files, NOT the game itself. 
 Users will need to provide their own Megido game data.
 
